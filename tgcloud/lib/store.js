@@ -3,9 +3,9 @@
 // implementation used by both handlers.
 
 import { db } from 'sdk';
-import { eq } from 'sdk/db';
+import { eq, and, gte, sql } from 'sdk/db';
 import { settings, users, downloads, files, file_parts, file_versions, github_cache, wallet_transactions, expiring_messages, support_messages } from '../schema.js';
-import { buildUserRow, nextFileId, groupCategories } from './pure.js';
+import { buildUserRow, nextFileId, groupCategories, runChanges, cooldownRemainingMs, minimizeBackup } from './pure.js';
 
 export async function getSetting(key) {
   const row = await db.select().from(settings).where(eq(settings.key, key)).get();
@@ -23,6 +23,65 @@ export async function setSetting(key, value) {
 
 export async function deleteSetting(key) {
   await db.delete(settings).where(eq(settings.key, key)).run();
+}
+
+// Run a conditional UPDATE and report how many rows it changed.
+// Exactly one changed row means this caller won the claim; zero
+// means a concurrent caller got there first. Uses .returning()
+// (the changed rows) when the builder offers it, else the .run()
+// result count. changes is null only when neither reports a count.
+async function conditionalUpdate(query) {
+  if (typeof query.returning === 'function') {
+    const returning = query.returning();
+    const rows = typeof returning?.run === 'function'
+      ? await returning.run()
+      : await returning;
+    if (Array.isArray(rows)) return { rows, changes: rows.length };
+    return { rows: [], changes: runChanges(rows) };
+  }
+  const res = await query.run();
+  return { rows: [], changes: runChanges(res) };
+}
+
+// Insert a setting only when the key is absent (the primary key is
+// the lock). Returns true when this caller created the row.
+export async function insertSettingIfAbsent(key, value) {
+  try {
+    await db.insert(settings).values({ key, value }).run();
+    return true;
+  } catch (err) {
+    if (/unique|constraint|conflict|already exists|primary key/i.test(String(err?.message || err))) return false;
+    throw err;
+  }
+}
+
+// Compare-and-swap a setting: update only while it still holds the
+// expected value. Returns true when this caller made the change.
+export async function casSetting(key, expectedValue, value) {
+  const { changes } = await conditionalUpdate(
+    db.update(settings).set({ value })
+      .where(and(eq(settings.key, key), eq(settings.value, expectedValue))),
+  );
+  if (changes !== null) return changes === 1;
+  return (await getSetting(key)) === value;
+}
+
+// Per-user cooldown gate backed by a settings timestamp. Returns 0
+// when the action is allowed (and stamps it), else the remaining
+// milliseconds. The stamp is claimed atomically, so concurrent
+// taps cannot both pass.
+export async function claimCooldown(key, cooldownMs, nowMs = Date.now()) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const raw = await getSetting(key);
+    const remaining = cooldownRemainingMs(raw, nowMs, cooldownMs);
+    if (remaining > 0) return remaining;
+    if (raw === null) {
+      if (await insertSettingIfAbsent(key, String(nowMs))) return 0;
+      continue;
+    }
+    if (await casSetting(key, raw, String(nowMs))) return 0;
+  }
+  return cooldownMs;
 }
 
 // --- Users: one row per Telegram user, upserted on every interaction.
@@ -159,32 +218,85 @@ export async function getUserBalance(userId) {
   return Number(user?.balance) || 0;
 }
 
-// Change a user's balance by delta (negative spends). The balance
-// never goes below zero; returns the new balance.
-export async function adjustUserBalance(userId, delta) {
-  const user = await getUser(userId);
-  if (!user) return 0;
-  const next = Math.max(0, (Number(user.balance) || 0) + (Number(delta) || 0));
-  await db
-    .update(users)
-    .set({ balance: next })
-    .where(eq(users.user_id, Number(userId)))
-    .run();
-  return next;
+// Credit a wallet atomically (balance = balance + amount in one
+// statement, never read-modify-write). Returns the new balance, or
+// null when the user row does not exist.
+export async function creditUserBalance(userId, amount) {
+  const amt = Math.max(0, Number(amount) || 0);
+  const { rows, changes } = await conditionalUpdate(
+    db.update(users)
+      .set({ balance: sql`${users.balance} + ${amt}` })
+      .where(eq(users.user_id, Number(userId))),
+  );
+  if (changes === 0) return null;
+  if (rows[0] && rows[0].balance !== undefined) return Number(rows[0].balance) || 0;
+  return getUserBalance(userId);
 }
 
-// Set a user's balance outright (owner manual fix). Clamped at zero.
-// Returns the new balance.
-export async function setUserBalance(userId, balance) {
-  const user = await getUser(userId);
-  if (!user) return 0;
+// Debit a wallet atomically: the UPDATE only lands while the
+// balance covers the amount, so concurrent purchases cannot
+// overspend and the balance never goes below zero. Returns
+// { ok: true, balance } or { error: 'insufficient', balance, missing }.
+export async function debitUserBalance(userId, amount) {
+  const amt = Math.max(0, Number(amount) || 0);
+  const { rows, changes } = await conditionalUpdate(
+    db.update(users)
+      .set({ balance: sql`${users.balance} - ${amt}` })
+      .where(and(eq(users.user_id, Number(userId)), gte(users.balance, amt))),
+  );
+  if (changes === 1) {
+    const balance = rows[0]?.balance !== undefined
+      ? Number(rows[0].balance) || 0
+      : await getUserBalance(userId);
+    return { ok: true, balance };
+  }
+  if (changes === null) {
+    // Without a changed-row count a debit cannot be proven safe.
+    throw new Error('balance update did not report changed rows');
+  }
+  const balance = await getUserBalance(userId);
+  return { error: 'insufficient', balance, missing: Math.max(0, amt - balance) };
+}
+
+// Change a user's balance by delta (negative spends). Atomic; a
+// debit the balance cannot cover changes nothing and returns null
+// instead of clamping silently.
+export async function adjustUserBalance(userId, delta) {
+  const d = Number(delta) || 0;
+  if (d >= 0) return creditUserBalance(userId, d);
+  const res = await debitUserBalance(userId, -d);
+  return res.ok ? res.balance : null;
+}
+
+// Set a user's balance outright (owner manual fix), compare-and-
+// swap on the balance read so a concurrent credit/debit is never
+// overwritten: on contention the fresh balance is re-read and the
+// swap retried. Returns { balance, previous } — the ledger delta
+// is balance - previous — or null when the user does not exist.
+export async function setUserBalanceCas(userId, balance) {
   const next = Math.max(0, Number(balance) || 0);
-  await db
-    .update(users)
-    .set({ balance: next })
-    .where(eq(users.user_id, Number(userId)))
-    .run();
-  return next;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const user = await getUser(userId);
+    if (!user) return null;
+    const previous = Number(user.balance) || 0;
+    if (previous === next) return { balance: next, previous };
+    const { changes } = await conditionalUpdate(
+      db.update(users)
+        .set({ balance: next })
+        .where(and(eq(users.user_id, Number(userId)), eq(users.balance, previous))),
+    );
+    if (changes === 1) return { balance: next, previous };
+    if (changes === null && (await getUserBalance(userId)) === next) {
+      return { balance: next, previous };
+    }
+  }
+  throw new Error('balance update kept conflicting; try again');
+}
+
+// Set a user's balance outright. Returns the new balance.
+export async function setUserBalance(userId, balance) {
+  const res = await setUserBalanceCas(userId, balance);
+  return res ? res.balance : 0;
 }
 
 export async function insertTransaction({ userId, username, kind, amount, fileId, status, receiptFileId, receiptChatId, receiptMessageId }) {
@@ -220,12 +332,61 @@ export async function getTransactionByReceiptMessage(messageId) {
     .get();
 }
 
-export async function updateTransactionStatus(id, status) {
-  await db
-    .update(wallet_transactions)
-    .set({ status, decided_at: Date.now() })
+export async function getTransactionById(id) {
+  if (!id) return null;
+  return db
+    .select()
+    .from(wallet_transactions)
     .where(eq(wallet_transactions.id, Number(id)))
-    .run();
+    .get();
+}
+
+// Claim a pending transaction for a decision: the conditional
+// UPDATE (WHERE status='pending') lands for exactly one caller, so
+// concurrent approve/reject can never settle twice. Returns
+// { claimed, decidedAt } — decidedAt is this caller's claim token.
+export async function claimTransaction(id, status) {
+  const decidedAt = Date.now();
+  const { changes } = await conditionalUpdate(
+    db.update(wallet_transactions)
+      .set({ status, decided_at: decidedAt })
+      .where(and(
+        eq(wallet_transactions.id, Number(id)),
+        eq(wallet_transactions.status, 'pending'),
+      )),
+  );
+  if (changes !== null) return { claimed: changes === 1, decidedAt };
+  const row = await getTransactionById(id);
+  return {
+    claimed: row?.status === status && Number(row?.decided_at) === decidedAt,
+    decidedAt,
+  };
+}
+
+// Undo a claim this caller made (same status + claim token) back to
+// pending — used when crediting an approved receipt fails, so the
+// owner can decide again instead of an approved-but-unpaid receipt.
+export async function revertTransactionClaim(id, status, decidedAt) {
+  const { changes } = await conditionalUpdate(
+    db.update(wallet_transactions)
+      .set({ status: 'pending', decided_at: null })
+      .where(and(
+        eq(wallet_transactions.id, Number(id)),
+        eq(wallet_transactions.status, status),
+        eq(wallet_transactions.decided_at, Number(decidedAt)),
+      )),
+  );
+  if (changes !== null) return changes === 1;
+  const row = await getTransactionById(id);
+  return row?.status === 'pending';
+}
+
+// Decide a pending transaction. Kept for compatibility; new code
+// uses claimTransaction directly. Returns true when this caller
+// made the decision.
+export async function updateTransactionStatus(id, status) {
+  const { claimed } = await claimTransaction(id, status);
+  return claimed;
 }
 
 export async function listTransactions() {
@@ -543,23 +704,23 @@ export async function getDbCounts() {
   };
 }
 
-// Full database dump for the owner's backup: every table, newest
-// first where it has an order. Nothing is filtered — this is the
-// owner's own data.
+// Owner backup: an allowlisted, minimized dump (see
+// minimizeBackup in lib/pure.js). Phone numbers, pending/screen/
+// rate settings, receipt file ids, the GitHub cache and expiring-
+// message rows are excluded. Still sensitive — balances, user ids
+// and support text are in it — handle the file accordingly.
 export async function exportDatabase() {
   return {
     exported_at: Date.now(),
-    tables: {
+    tables: minimizeBackup({
       settings: await db.select().from(settings).all(),
       files: await listFiles(),
       file_parts: await db.select().from(file_parts).all(),
       file_versions: await db.select().from(file_versions).all(),
       downloads: await listDownloads(),
       users: await listUsers(),
-      github_cache: await db.select().from(github_cache).all(),
       wallet_transactions: await listTransactions(),
-      expiring_messages: await listExpiringMessages(),
       support_messages: await listSupportMessages(),
-    },
+    }),
   };
 }

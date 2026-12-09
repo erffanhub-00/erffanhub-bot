@@ -21,7 +21,8 @@ function esc(s) {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function fmtToman(n) {
@@ -210,7 +211,7 @@ function downloadsTable(rows) {
 }
 
 function kindLabel(kind) {
-  return { charge: 'شارژ', purchase: 'خرید', adjust: 'تغییر دستی' }[kind] || kind || '—';
+  return { charge: 'شارژ', purchase: 'خرید', refund: 'برگشت خرید', adjust: 'تغییر دستی' }[kind] || kind || '—';
 }
 
 function statusBadge(status) {
@@ -503,7 +504,7 @@ function renderDb() {
     });
     html += '</table></div>';
     html += '<div class="panel"><h3>💾 پشتیبان</h3>' +
-      '<p class="muted">دانلود کامل دیتابیس به‌صورت فایل JSON.</p>' +
+      '<p class="muted">دانلود پشتیبان کمینه دیتابیس به‌صورت فایل JSON (بدون شماره تلفن و تنظیمات موقت). فایل حساس است؛ جایی امن نگهش دار.</p>' +
       '<button type="button" class="primary" onclick="downloadBackup()">دانلود پشتیبان (JSON)</button></div>';
     html += '<div class="panel"><h3>🧹 پاک‌سازی</h3>' +
       '<p class="muted">فایل‌ها، کاربران، موجودی‌ها و تراکنش‌ها هرگز از اینجا پاک نمی‌شوند.</p>' +

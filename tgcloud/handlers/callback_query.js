@@ -46,7 +46,7 @@ import {
   getFileViewModel,
   countDownloads,
   deliverParts,
-  purchaseFile,
+  purchaseAndDeliver,
   settleReceipt,
   receiptApprovedText,
   runCleanup,
@@ -83,7 +83,6 @@ import {
   userSearchPromptView,
   userSearchResultsView,
   notifyPromptView,
-  notifyConfirmView,
   notifyAudienceView,
   notifyFilePickerView,
   notifyUserPromptView,
@@ -808,7 +807,7 @@ export default async function (query, ctx) {
           document: new InputFile(bytes, `erffanhub-backup-${stamp}.json`, {
             type: 'application/json',
           }),
-          caption: 'پشتیبان دیتابیس — همه جدول‌ها.',
+          caption: 'پشتیبان کمینه دیتابیس (بدون شماره تلفن و تنظیمات موقت). فایل حساس است.',
         });
       } catch {
         await showError('ارسال پشتیبان ممکن نشد.');
@@ -958,25 +957,35 @@ export default async function (query, ctx) {
         answered = true;
         return;
       }
-      // Pay now (free files skip this), then deliver.
-      if (isPremiumFile(model.view)) {
-        const bought = await purchaseFile(from, model.view, model.view.version);
-        if (bought.error) {
-          await setSetting(
-            `pending_purchase:${userId}`,
-            JSON.stringify({ fileId: arg1, version: model.view.version }),
-          );
-          await api.answerCallbackQuery({ callback_query_id: queryId });
-          answered = true;
-          await show(premiumPayView(model.view, bought.balance));
-          return;
-        }
-      }
-      const done = await deliverParts(chatId, model.view, model.view.version, model.parts, from, false);
-      if (done.error) {
+      // Charge and deliver as one step: the debit is atomic, a
+      // double tap cannot charge twice, and a delivery failure
+      // refunds the wallet automatically.
+      const res = await purchaseAndDeliver(chatId, from, model, false);
+      if (res.error === 'insufficient') {
+        await setSetting(
+          `pending_purchase:${userId}`,
+          JSON.stringify({ fileId: arg1, version: model.view.version }),
+        );
         await api.answerCallbackQuery({ callback_query_id: queryId });
         answered = true;
-        await showError(done.error);
+        await show(premiumPayView(model.view, res.balance));
+        return;
+      }
+      if (res.error === 'in_progress') {
+        await api.answerCallbackQuery({
+          callback_query_id: queryId,
+          text: 'در حال انجام است، کمی صبر کن.',
+        });
+        answered = true;
+        return;
+      }
+      if (res.error) {
+        await api.answerCallbackQuery({ callback_query_id: queryId });
+        answered = true;
+        await showError(
+          (res.deliveryError || 'پرداخت انجام نشد. دوباره تلاش کن.') +
+            (res.refunded ? ' مبلغ خرید به کیف پولت برگشت.' : ''),
+        );
         return;
       }
       await api.answerCallbackQuery({

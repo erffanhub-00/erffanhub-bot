@@ -18,22 +18,24 @@ makes deletion punctual.
 cd cleanup-worker
 npx wrangler login
 npx wrangler secret put BOT_TOKEN   # the bot API token from BotFather (NOT the tgcloud CLI token)
-```
-
-Set `OWNER_ID` in `wrangler.toml` to your Telegram user id (the same
-number as `OWNER_TELEGRAM_ID` in `tgcloud/lib/config.js`), then:
-
-```sh
+npx wrangler secret put OWNER_ID    # your Telegram user id (same as
+                                    # OWNER_TELEGRAM_ID in the local,
+                                    # uncommitted tgcloud/lib/config.js)
+npx wrangler secret put APP_URL     # https://app<id>.tgcloud.ai
 npx wrangler deploy
 ```
+
+Real values live only as Worker secrets set at deploy time —
+`wrangler.toml` keeps placeholders and nothing real is committed.
+While `OWNER_ID` is unset or `0`, the Worker fails closed and calls
+nothing.
 
 Workers Free covers this (one request a minute, no card needed).
 
 ## Verify
 
-Open the Worker URL that `wrangler deploy` prints — it runs one
-sweep immediately and returns the result as JSON
-(`{"status":200,"body":{"deleted":0,...}}`). Or watch the live logs:
+The Worker is scheduled-only: opening its URL never triggers a
+sweep and returns a generic `404`. Watch the live logs instead:
 
 ```sh
 npx wrangler tail

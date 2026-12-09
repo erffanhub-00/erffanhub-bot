@@ -4,11 +4,10 @@
 // this file holds the reusable pieces.
 
 import { api, db } from 'sdk';
-import { eq } from 'sdk/db';
 import { CHANNEL_ID, GROUP_ID, DB_GROUP_ID, RECEIPTS_GROUP_ID } from './config.js';
-import { isMemberStatus, searchFiles, searchUsers, aggregateDownloads, countNewUsers, isPremiumFile, canAfford, formatToman, FILE_TTL_SEC, NOTICE_TTL_SEC, expiredRows, fileDownloaders } from './pure.js';
+import { isMemberStatus, searchFiles, searchUsers, aggregateDownloads, countNewUsers, isPremiumFile, formatToman, FILE_TTL_SEC, NOTICE_TTL_SEC, expiredRows, fileDownloaders, settleReceiptOnce, chargeDeliverOrRefund, purchaseClaimDecision } from './pure.js';
 import { files, file_parts, downloads, users } from '../schema.js';
-import { listFiles, getAllParts, listDownloads, listUsers, getFile, getParts, getVersions, recordDownload, getUser, getUserBalance, adjustUserBalance, insertTransaction, listTransactions, getPendingReceipts, getSetting, deleteSetting, updateTransactionStatus, recordExpiringMessage, listExpiringMessages, deleteExpiringMessages } from './store.js';
+import { listFiles, getAllParts, listDownloads, listUsers, getFile, getParts, getVersions, recordDownload, getUserBalance, debitUserBalance, creditUserBalance, insertTransaction, listTransactions, getPendingReceipts, getSetting, deleteSetting, insertSettingIfAbsent, casSetting, claimTransaction, revertTransactionClaim, recordExpiringMessage, listExpiringMessages, deleteExpiringMessages } from './store.js';
 
 // Check force-join membership for a user. Returns
 // { channel: true|false|null, group: true|false|null } — null means
@@ -186,28 +185,167 @@ export async function searchLibrary(query) {
 
 // --- Wallet ---
 
-// Buy a premium file version from the user's wallet. Free files pass
-// through untouched. Returns { ok, free?, price, balance } or
-// { error: 'insufficient', price, balance, missing }.
+// Buy a premium file version from the user's wallet. The debit is
+// one conditional UPDATE (balance >= price), so concurrent buys
+// cannot overspend. The ledger row follows; if recording it fails,
+// the debit is credited back — the user is never charged without a
+// ledger entry. Free files pass through untouched. Returns
+// { ok, free?, price, balance } or
+// { error: 'insufficient'|'charge_failed', price, balance, missing? }.
 export async function purchaseFile(user, file, version) {
   const price = Number(file.price) || 0;
   if (!isPremiumFile(file)) {
     return { ok: true, free: true, price: 0, balance: await getUserBalance(user.id) };
   }
-  const balance = await getUserBalance(user.id);
-  if (!canAfford(balance, price)) {
-    return { error: 'insufficient', price, balance, missing: price - balance };
+  const debit = await debitUserBalance(user.id, price);
+  if (!debit.ok) return { ...debit, price };
+  try {
+    await insertTransaction({
+      userId: user.id,
+      username: user.username || null,
+      kind: 'purchase',
+      amount: -price,
+      fileId: file.id,
+      status: 'approved',
+    });
+  } catch {
+    const balance = await creditUserBalance(user.id, price);
+    return { error: 'charge_failed', price, balance: balance ?? debit.balance };
   }
-  const next = await adjustUserBalance(user.id, -price);
-  await insertTransaction({
-    userId: user.id,
-    username: user.username || null,
-    kind: 'purchase',
-    amount: -price,
-    fileId: file.id,
-    status: 'approved',
+  return { ok: true, price, balance: debit.balance };
+}
+
+// Buy (when premium) and deliver one file version, reversing the
+// charge automatically when delivery fails. A per user/file/version
+// claim row makes retries idempotent: a double tap cannot charge
+// twice, a retry inside the re-delivery window sends the file
+// again without charging, and a retry after a refund charges once
+// net. Returns { ok, delivered, balance, alreadyPaid? } or
+// { error: 'insufficient'|'in_progress'|'delivery_failed'|
+//   'charge_failed', balance, missing?, deliveryError?, refunded? }.
+export async function purchaseAndDeliver(chatId, user, model, removeKeyboard) {
+  const file = model.view;
+  const version = file.version;
+  if (!isPremiumFile(file)) {
+    const done = await deliverParts(chatId, file, version, model.parts, user, removeKeyboard);
+    if (done.error) return { error: 'delivery_failed', deliveryError: done.error, delivered: false };
+    return { ok: true, free: true, delivered: true, balance: await getUserBalance(user.id) };
+  }
+  const key = `purchase_claim:${user.id}:${file.id}:${version}`;
+  const raw = await getSetting(key);
+  let claim = null;
+  try {
+    claim = raw ? JSON.parse(raw) : null;
+  } catch {
+    claim = null;
+  }
+  const decision = purchaseClaimDecision(claim, Date.now());
+  const price = Number(claim?.price) || Number(file.price) || 0;
+
+  if (decision === 'already_paid') {
+    const done = await deliverParts(chatId, file, version, model.parts, user, removeKeyboard);
+    if (done.error) {
+      return { error: 'delivery_failed', deliveryError: done.error, delivered: false, alreadyPaid: true, balance: await getUserBalance(user.id) };
+    }
+    return { ok: true, delivered: true, alreadyPaid: true, balance: await getUserBalance(user.id) };
+  }
+  if (decision === 'in_progress') {
+    return { error: 'in_progress', delivered: false, balance: await getUserBalance(user.id) };
+  }
+
+  // Refund steps, each guarded by a claim compare-and-swap so the
+  // credit can only happen once: charged -> refunding -> credited
+  // (money back) -> refunded (reversal ledger row written).
+  const refundFrom = async (expectedRaw) => {
+    const refundingRaw = JSON.stringify({ state: 'refunding', price, at: Date.now() });
+    if (!(await casSetting(key, expectedRaw, refundingRaw))) {
+      return getUserBalance(user.id);
+    }
+    const credited = await creditUserBalance(user.id, price);
+    const balance = credited ?? (await getUserBalance(user.id));
+    const creditedRaw = JSON.stringify({ state: 'credited', price, at: Date.now() });
+    await casSetting(key, refundingRaw, creditedRaw);
+    try {
+      await insertTransaction({
+        userId: user.id,
+        username: user.username || null,
+        kind: 'refund',
+        amount: price,
+        fileId: file.id,
+        status: 'approved',
+      });
+    } catch {
+      // Money is back; the claim stays 'credited' and a retry only
+      // finishes the ledger row, never credits twice.
+      return balance;
+    }
+    await casSetting(key, creditedRaw, JSON.stringify({ state: 'refunded', price, at: Date.now() }));
+    return balance;
+  };
+
+  if (decision === 'finish_refund') {
+    // A previous refund credited the wallet but did not finish the
+    // ledger row. Claim the finish step, then write only the row.
+    const finishingRaw = JSON.stringify({ state: 'credited', price, at: Date.now() });
+    if (!(await casSetting(key, raw, finishingRaw))) {
+      return { error: 'in_progress', delivered: false, balance: await getUserBalance(user.id) };
+    }
+    try {
+      await insertTransaction({
+        userId: user.id,
+        username: user.username || null,
+        kind: 'refund',
+        amount: price,
+        fileId: file.id,
+        status: 'approved',
+      });
+      await casSetting(key, finishingRaw, JSON.stringify({ state: 'refunded', price, at: Date.now() }));
+    } catch {
+      // Still credited; a later retry finishes it.
+    }
+    return { error: 'delivery_failed', delivered: false, refunded: true, balance: await getUserBalance(user.id) };
+  }
+
+  let chargedRaw;
+  let debit;
+  if (decision === 'retry_delivery') {
+    // Charged earlier but delivery never completed (crash or a
+    // lost response): refresh the claim and deliver without
+    // charging again. Only the compare-and-swap winner proceeds.
+    chargedRaw = JSON.stringify({ state: 'charged', price, at: Date.now() });
+    if (!(await casSetting(key, raw, chargedRaw))) {
+      return { error: 'in_progress', delivered: false, balance: await getUserBalance(user.id) };
+    }
+    debit = async () => ({ ok: true, balance: await getUserBalance(user.id) });
+  } else {
+    const chargingRaw = JSON.stringify({ state: 'charging', price: Number(file.price) || 0, at: Date.now() });
+    const acquired = raw === null
+      ? await insertSettingIfAbsent(key, chargingRaw)
+      : await casSetting(key, raw, chargingRaw);
+    if (!acquired) {
+      return { error: 'in_progress', delivered: false, balance: await getUserBalance(user.id) };
+    }
+    chargedRaw = JSON.stringify({ state: 'charged', price: Number(file.price) || 0, at: Date.now() });
+    debit = async () => {
+      const bought = await purchaseFile(user, file, version);
+      if (bought.ok) await casSetting(key, chargingRaw, chargedRaw);
+      else await casSetting(key, chargingRaw, JSON.stringify({ state: 'failed', price: Number(file.price) || 0, at: Date.now() }));
+      return bought;
+    };
+  }
+
+  const result = await chargeDeliverOrRefund({
+    debit,
+    deliver: async () => {
+      const done = await deliverParts(chatId, file, version, model.parts, user, removeKeyboard);
+      if (!done.error) {
+        await casSetting(key, chargedRaw, JSON.stringify({ state: 'delivered', price, at: Date.now() }));
+      }
+      return done;
+    },
+    refund: () => refundFrom(chargedRaw),
   });
-  return { ok: true, price, balance: next };
+  return { ...result, price };
 }
 
 // Owner stats: files section + users section + wallet section. All
@@ -234,8 +372,8 @@ export async function getStatsData() {
     .filter((t) => t.kind === 'charge' && t.status === 'approved')
     .reduce((s, t) => s + (Number(t.amount) || 0), 0);
   const totalPurchased = allTxs
-    .filter((t) => t.kind === 'purchase' && t.status === 'approved')
-    .reduce((s, t) => s + Math.abs(Number(t.amount) || 0), 0);
+    .filter((t) => (t.kind === 'purchase' || t.kind === 'refund') && t.status === 'approved')
+    .reduce((s, t) => s + (t.kind === 'refund' ? -1 : 1) * Math.abs(Number(t.amount) || 0), 0);
   return {
     filesTotal: allFiles.length,
     partsTotal: allParts.length,
@@ -294,63 +432,85 @@ export async function settleReceipt(tx, approve) {
   if (!tx) return { status: 'missing' };
   if (tx.status !== 'pending') return { status: 'already', decided: tx.status };
   const userId = tx.user_id;
-  if (approve) {
-    await updateTransactionStatus(tx.id, 'approved');
-    const balance = await adjustUserBalance(userId, Number(tx.amount) || 0);
+  // Claim first with a conditional pending -> decided update:
+  // exactly one concurrent caller wins, and only the winner may
+  // credit. A failed credit reverts the claim to pending.
+  let claimToken = null;
+  const result = await settleReceiptOnce({
+    approve,
+    claim: async (status) => {
+      const claim = await claimTransaction(tx.id, status);
+      claimToken = claim.decidedAt;
+      return claim.claimed;
+    },
+    credit: async () => {
+      const balance = await creditUserBalance(userId, Number(tx.amount) || 0);
+      if (balance === null) throw new Error('wallet user not found');
+      return balance;
+    },
+    onCreditError: () => revertTransactionClaim(tx.id, 'approved', claimToken),
+  });
+  if (result.status === 'already') return { status: 'already' };
+  if (result.status === 'rejected') {
     try {
-      await sendExpiring(
-        userId,
-        `کیف پولت ${formatToman(tx.amount)} شارژ شد ✅\nموجودی: ${formatToman(balance)}`,
-      );
+      await sendExpiring(userId, 'رسیدت تایید نشد. اگر اشتباهی شده، دوباره بفرست.');
     } catch {
-      // The user may have blocked the bot; the money is still credited.
+      // Best-effort notice.
     }
-    // Pending premium purchase? Deliver it now if the balance covers it.
-    const pendingRaw = await getSetting(`pending_purchase:${userId}`);
-    let delivered = false;
-    if (pendingRaw) {
-      try {
-        const pending = JSON.parse(pendingRaw);
-        if (pending?.fileId) {
-          const model = await getFileViewModel(pending.fileId, pending.version || null);
-          if (model) {
-            const bought = await purchaseFile({ id: userId }, model.view, model.view.version);
-            if (bought.ok) {
-              const res = await deliverParts(userId, model.view, model.view.version, model.parts, { id: userId }, false);
-              if (!res.error) {
-                delivered = true;
-                await deleteSetting(`pending_purchase:${userId}`);
-                try {
-                  await sendExpiring(userId, 'فایل برات ارسال شد ✅');
-                } catch {
-                  // Best-effort notice.
-                }
-              }
-            } else if (bought.error === 'insufficient') {
-              try {
-                await sendExpiring(
-                  userId,
-                  `شارژ شد، ولی برای این فایل هنوز ${formatToman(bought.missing)} کم داری.`,
-                );
-              } catch {
-                // Best-effort notice.
-              }
+    return { status: 'rejected' };
+  }
+  const balance = result.balance;
+  try {
+    await sendExpiring(
+      userId,
+      `کیف پولت ${formatToman(tx.amount)} شارژ شد ✅\nموجودی: ${formatToman(balance)}`,
+    );
+  } catch {
+    // The user may have blocked the bot; the money is still credited.
+  }
+  // Pending premium purchase? Deliver it now if the balance covers
+  // it. purchaseAndDeliver charges atomically and refunds itself
+  // when delivery fails, so the pending purchase stays retryable.
+  const pendingRaw = await getSetting(`pending_purchase:${userId}`);
+  let delivered = false;
+  if (pendingRaw) {
+    try {
+      const pending = JSON.parse(pendingRaw);
+      if (pending?.fileId) {
+        const model = await getFileViewModel(pending.fileId, pending.version || null);
+        if (model) {
+          const res = await purchaseAndDeliver(userId, { id: userId }, model, false);
+          if (res.ok && res.delivered) {
+            delivered = true;
+            await deleteSetting(`pending_purchase:${userId}`);
+            try {
+              await sendExpiring(userId, 'فایل برات ارسال شد ✅');
+            } catch {
+              // Best-effort notice.
+            }
+          } else if (res.error === 'insufficient') {
+            try {
+              await sendExpiring(
+                userId,
+                `شارژ شد، ولی برای این فایل هنوز ${formatToman(res.missing)} کم داری.`,
+              );
+            } catch {
+              // Best-effort notice.
+            }
+          } else if (res.error === 'delivery_failed' && res.refunded) {
+            try {
+              await sendExpiring(userId, 'ارسال فایل ممکن نشد و مبلغ خرید به کیف پولت برگشت. دوباره تلاش کن.');
+            } catch {
+              // Best-effort notice.
             }
           }
         }
-      } catch {
-        // A broken pending purchase must not break the settlement.
       }
+    } catch {
+      // A broken pending purchase must not break the settlement.
     }
-    return { status: 'approved', balance, delivered };
   }
-  await updateTransactionStatus(tx.id, 'rejected');
-  try {
-    await sendExpiring(userId, 'رسیدت تایید نشد. اگر اشتباهی شده، دوباره بفرست.');
-  } catch {
-    // Best-effort notice.
-  }
-  return { status: 'rejected' };
+  return { status: 'approved', balance, delivered };
 }
 
 // Users who downloaded a file (any version), newest download first.

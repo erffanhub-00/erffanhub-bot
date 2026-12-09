@@ -6,11 +6,10 @@ compatibility_date = "2026-11-07"
 [triggers]
 crons = ["* * * * *"]
 
-[vars]
-# The bot's Mini App host (the app id is public; the host serves the
-# cleanup endpoint at /api/cleanup).
-APP_URL = "https://app8692409054.tgcloud.ai"
-# Your Telegram user id — the bot owner's id, the same number as
-# OWNER_TELEGRAM_ID in tgcloud/lib/config.js. Fill it in (0 refuses
-# every call: the endpoint is owner-only).
-OWNER_ID = "0"
+# No real values are committed. Set them at deploy time as Worker
+# secrets (they are read from env either way):
+#   npx wrangler secret put BOT_TOKEN   # BotFather API token
+#   npx wrangler secret put OWNER_ID    # owner Telegram user id
+#   npx wrangler secret put APP_URL     # https://app<id>.tgcloud.ai
+# While OWNER_ID is unset/0 the Worker fails closed and calls
+# nothing.

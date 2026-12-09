@@ -63,8 +63,10 @@
   signature before the endpoint runs; if it ever refuses the call
   (401 — e.g. it also checks for a live Mini App session), the lazy
   sweep still applies and nothing breaks. The Worker needs
-  `BOT_TOKEN` (BotFather API token, a Worker secret) and `OWNER_ID`
-  (wrangler.toml var) — never commit either. (3) The dashboard
+  `BOT_TOKEN`, `OWNER_ID` and `APP_URL` as Worker secrets set at
+  deploy time — never commit any of them; wrangler.toml keeps
+  placeholders and the Worker is scheduled-only (HTTP requests get
+  a generic 404 and trigger nothing; unconfigured it fails closed). (3) The dashboard
   (v2.3): while it is open it calls `cleanup` every 30s — a timer
   that needs no extra setup at all.
   There is no `/id` command: it was removed entirely at the owner's
@@ -112,7 +114,19 @@
   Payment happens at delivery time (in `deliverPending` or the
   direct download path), never before. Purchases are recorded in
   `wallet_transactions` (kind 'purchase', negative amount, status
-  'approved'). The balance never goes below zero.
+  'approved'). The balance never goes below zero. Money movement
+  is atomic: debits are one conditional UPDATE (`balance >= price`,
+  changed-row count checked), credits are `balance = balance + x`,
+  receipt settlement claims the pending row first (exactly one
+  concurrent caller credits), and manual balance fixes compare-
+  and-swap on the current balance. `purchaseAndDeliver` guards each
+  user/file/version with a claim row — a double tap cannot charge
+  twice, a delivery failure refunds automatically (kind 'refund'),
+  and a retry inside the re-delivery window sends the file again
+  without charging. Support (60s), search (3s) and pending
+  receipts (max 3 per user) are rate-limited; membership is
+  re-checked when a pending intake completes, and only the
+  sender's own contact (`contact.user_id` === sender) sets a phone.
 - Top-ups (v2): the user taps «💳 شارژ کیف پول», sees `CARD_NUMBER`
   (filled by the owner in config.js — never in chat), picks a preset
   amount (50k/100k/200k/500k) or types one, then sends a receipt
@@ -158,7 +172,9 @@
   `wallet_transactions` as kind 'adjust' (shown as «تغییر دستی»).
 - Database management (v2.1): «🗄️ مدیریت دیتابیس» in `/stats`
   shows row counts for all 10 tables (`getDbCounts`), «💾 دانلود
-  پشتیبان (JSON)» sends a full dump as a file (JSON built in memory,
+  پشتیبان (JSON)» sends a minimized allowlist backup as a file
+  (no phone numbers, pending/screen/rate settings, receipt file
+  ids, GitHub cache or expiring rows; JSON built in memory,
   `new InputFile(bytes, name, { type: 'application/json' })` —
   no filesystem on Serverless), and confirm-guarded clears for
   download history (`clearDownloads`) and the GitHub cache
@@ -168,7 +184,9 @@
   `file_versions` + `file_parts` and are retrievable; latest is the
   default. `/update` keeps the id; «همون» keeps the old description.
 - GitHub projects are fetched live (public API, no token) and cached
-  in `github_cache`. A failed fetch shows the cached list with its
+  in `github_cache` with a 10-minute TTL (forced refresh still
+  waits at least a minute between live fetches). A failed fetch
+  shows the cached list with its
   date; the bot never fails `/start` because of GitHub.
 - Dashboard (v2.3): plain HTML/CSS/JS in `dashboard/`, no bundler,
   Telegram theme variables so it looks native. Tabs: stats, users,
@@ -211,9 +229,12 @@
    receipts group; bot admin in the channel, DB group and receipts
    group (delete rights, so it can clean up), member in the public
    group.
-3. Fill `tgcloud/lib/config.js` (placeholders in the repo):
+3. Fill `tgcloud/lib/config.js` locally (placeholders in the repo,
+   never commit real values; keep them out of git with
+   `git update-index --skip-worktree tgcloud/lib/config.js`):
    `OWNER_TELEGRAM_ID`, `CHANNEL_ID`, `GROUP_ID`, `DB_GROUP_ID`,
    `RECEIPTS_GROUP_ID`, `CHANNEL_URL`, `GROUP_URL`, `CARD_NUMBER`.
+   Do not add new required exports to config.js.
 4. `npx tgcloud login`, `npx tgcloud push`, `npx tgcloud migrate`.
 
 ## Test

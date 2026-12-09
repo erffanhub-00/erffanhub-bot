@@ -3,23 +3,32 @@
 // auditable — the same rule as the bot's manual fix. Owner-only.
 import { EndpointError } from 'sdk';
 import { requireOwner } from '../lib/admin.js';
-import { getUser, getUserBalance, setUserBalance, insertTransaction } from '../lib/store.js';
+import { getUser, setUserBalanceCas, insertTransaction } from '../lib/store.js';
 
 export default async function (input, ctx) {
   requireOwner(ctx);
   const user = await getUser(input?.userId);
   if (!user) throw new EndpointError('user not found');
-  const oldBalance = await getUserBalance(user.user_id);
-  const next = await setUserBalance(user.user_id, input?.balance);
-  const delta = next - oldBalance;
+  // Compare-and-swap on the current balance, so a concurrent
+  // credit/debit is never overwritten; the ledger delta comes from
+  // the swap that actually landed.
+  const res = await setUserBalanceCas(user.user_id, input?.balance);
+  if (!res) throw new EndpointError('user not found');
+  const delta = res.balance - res.previous;
   if (delta !== 0) {
-    await insertTransaction({
-      userId: user.user_id,
-      username: user.username,
-      kind: 'adjust',
-      amount: delta,
-      status: 'approved',
-    });
+    try {
+      await insertTransaction({
+        userId: user.user_id,
+        username: user.username,
+        kind: 'adjust',
+        amount: delta,
+        status: 'approved',
+      });
+    } catch (err) {
+      // No ledger row, no balance change: swap back and report.
+      await setUserBalanceCas(user.user_id, res.previous);
+      throw err;
+    }
   }
-  return { userId: user.user_id, balance: next };
+  return { userId: user.user_id, balance: res.balance };
 }

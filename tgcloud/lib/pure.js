@@ -395,3 +395,165 @@ export function parseGitHubRepos(json) {
     }))
     .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')));
 }
+
+// --- Abuse limits (per user, stored as settings timestamps) ---
+export const SUPPORT_COOLDOWN_MS = 60 * 1000;
+export const SEARCH_COOLDOWN_MS = 3 * 1000;
+export const MAX_PENDING_RECEIPTS = 3;
+export const GITHUB_CACHE_TTL_MS = 10 * 60 * 1000;
+export const GITHUB_REFRESH_MIN_MS = 60 * 1000;
+
+// Milliseconds left in a cooldown started at lastAt (0 = allowed).
+export function cooldownRemainingMs(lastAt, nowMs, cooldownMs) {
+  const last = Number(lastAt) || 0;
+  if (!last) return 0;
+  return Math.max(0, last + (Number(cooldownMs) || 0) - (Number(nowMs) || 0));
+}
+
+export function countPendingReceipts(rows, userId) {
+  return (Array.isArray(rows) ? rows : []).filter(
+    (r) => r.status === 'pending' && Number(r.user_id) === Number(userId),
+  ).length;
+}
+
+// True when the cached GitHub list is young enough to serve as-is.
+// A forced refresh still respects the shorter minimum interval, so
+// tapping refresh cannot burn the GitHub rate limit.
+export function githubCacheUsable(fetchedAt, nowMs, forceRefresh) {
+  const fetched = Number(fetchedAt) || 0;
+  if (!fetched) return false;
+  const age = (Number(nowMs) || 0) - fetched;
+  if (age < 0) return true;
+  return age < (forceRefresh ? GITHUB_REFRESH_MIN_MS : GITHUB_CACHE_TTL_MS);
+}
+
+// --- Atomic-update result handling ---
+// A conditional UPDATE (WHERE status='pending', WHERE balance>=price)
+// is the claim: exactly one concurrent caller changes one row. The
+// platform follows Drizzle, so .returning() yields the changed rows;
+// .run() results carry the count in one of these shapes. Returns the
+// changed-row count, or null when the result does not report it.
+export function runChanges(result) {
+  if (Array.isArray(result)) return result.length;
+  const candidates = [
+    result?.changes,
+    result?.rowsAffected,
+    result?.meta?.changes,
+    result?.meta?.rows_written,
+  ];
+  for (const c of candidates) {
+    if (typeof c === 'number' && Number.isFinite(c)) return c;
+  }
+  return null;
+}
+
+// Settle a receipt exactly once: claim() performs the conditional
+// pending -> approved/rejected update and resolves true only for the
+// caller that changed the row. Only that caller may credit. If the
+// credit fails, onCreditError() reverts the claim to pending so the
+// owner can retry instead of the receipt being approved unpaid.
+export async function settleReceiptOnce({ approve, claim, credit, onCreditError }) {
+  const claimed = await claim(approve ? 'approved' : 'rejected');
+  if (!claimed) return { status: 'already' };
+  if (!approve) return { status: 'rejected' };
+  try {
+    const balance = await credit();
+    return { status: 'approved', balance };
+  } catch (err) {
+    if (onCreditError) {
+      try {
+        await onCreditError();
+      } catch {
+        // The claim stays approved; the owner fixes the balance by hand.
+      }
+    }
+    throw err;
+  }
+}
+
+// --- Purchase claim state machine ---
+// One settings row per user/file/version records the attempt:
+// charging -> charged -> delivered, or charged -> refunding ->
+// credited -> refunded when delivery fails. A fresh claim blocks a
+// second charge (double tap); a delivered claim re-delivers free for
+// a short window (the file message self-deletes after 60s); a stale
+// charged claim (crash after debit) retries delivery without
+// charging again; a refunded/failed/stale claim may be reclaimed.
+export const PURCHASE_CLAIM_FRESH_MS = 60 * 1000;
+export const PURCHASE_REDELIVER_MS = 10 * 60 * 1000;
+
+export function purchaseClaimDecision(claim, nowMs) {
+  if (!claim || typeof claim !== 'object') return 'claim';
+  const age = (Number(nowMs) || 0) - (Number(claim.at) || 0);
+  switch (claim.state) {
+    case 'delivered':
+      return age < PURCHASE_REDELIVER_MS ? 'already_paid' : 'claim';
+    case 'charging':
+    case 'refunding':
+      return age < PURCHASE_CLAIM_FRESH_MS ? 'in_progress' : 'claim';
+    case 'charged':
+      return age < PURCHASE_CLAIM_FRESH_MS ? 'in_progress' : 'retry_delivery';
+    case 'credited':
+      return 'finish_refund';
+    default:
+      return 'claim';
+  }
+}
+
+// Charge, deliver, and reverse the charge automatically when
+// delivery fails. debit() resolves { ok, balance } or
+// { error: 'insufficient', balance, missing }; deliver() resolves
+// { ok } or { error }; refund() credits the price back and records
+// the reversal. The refund runs at most once per attempt, so a
+// retry after a failure charges exactly once net.
+export async function chargeDeliverOrRefund({ debit, deliver, refund }) {
+  const bought = await debit();
+  if (!bought?.ok) return { ...bought, delivered: false };
+  let done;
+  try {
+    done = await deliver();
+  } catch (err) {
+    done = { error: err?.message || 'delivery failed' };
+  }
+  if (!done?.error) return { ok: true, delivered: true, balance: bought.balance };
+  const balance = await refund();
+  return {
+    error: 'delivery_failed',
+    deliveryError: done.error,
+    delivered: false,
+    refunded: true,
+    balance,
+  };
+}
+
+// --- Backup minimization ---
+// The owner backup is an allowlist, not a full dump: phone numbers,
+// pending/screen/rate settings, receipt file ids, private group
+// message ids, the GitHub cache and expiring-message rows never
+// leave the database in a backup file.
+const BACKUP_FIELDS = {
+  files: ['id', 'title', 'description', 'category', 'price', 'version', 'kind', 'size_total', 'parts_count', 'downloads', 'created_at', 'updated_at'],
+  file_parts: ['id', 'file_id', 'version', 'part_no', 'tg_file_id', 'tg_unique_id', 'file_name', 'mime', 'size', 'width', 'height', 'duration'],
+  file_versions: ['id', 'file_id', 'version', 'title', 'description', 'created_at'],
+  downloads: ['id', 'file_id', 'version', 'user_id', 'username', 'downloaded_at'],
+  users: ['user_id', 'username', 'first_name', 'last_name', 'language_code', 'is_premium', 'balance', 'first_seen', 'last_seen', 'is_member'],
+  wallet_transactions: ['id', 'user_id', 'username', 'kind', 'amount', 'file_id', 'status', 'receipt_message_id', 'created_at', 'decided_at'],
+  support_messages: ['id', 'user_id', 'username', 'kind', 'text', 'answered', 'created_at'],
+};
+
+export function minimizeBackup(tables) {
+  const out = {};
+  const settingsRows = Array.isArray(tables?.settings) ? tables.settings : [];
+  out.settings = settingsRows
+    .filter((r) => r?.key === 'file_counter')
+    .map((r) => ({ key: r.key, value: r.value ?? null }));
+  for (const [table, fields] of Object.entries(BACKUP_FIELDS)) {
+    const rows = Array.isArray(tables?.[table]) ? tables[table] : [];
+    out[table] = rows.map((row) => {
+      const picked = {};
+      for (const field of fields) picked[field] = row?.[field] ?? null;
+      return picked;
+    });
+  }
+  return out;
+}

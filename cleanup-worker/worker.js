@@ -16,29 +16,38 @@
 //   cd cleanup-worker
 //   npx wrangler login
 //   npx wrangler secret put BOT_TOKEN   # the bot API token from BotFather (NOT the tgcloud CLI token)
-//   # set OWNER_ID in wrangler.toml to your Telegram user id (same as
-//   # OWNER_TELEGRAM_ID in tgcloud/lib/config.js), then:
+//   npx wrangler secret put OWNER_ID    # your Telegram user id (same as
+//                                       # OWNER_TELEGRAM_ID in the local,
+//                                       # uncommitted tgcloud/lib/config.js)
+//   npx wrangler secret put APP_URL     # https://app<id>.tgcloud.ai
 //   npx wrangler deploy
+// Real values live only as Worker secrets/vars set at deploy time —
+// wrangler.toml keeps placeholders, nothing real is committed.
 //
-// Verify: open the Worker URL (wrangler prints it) — it runs one
-// sweep immediately and returns the result as JSON. Or watch the
-// live logs: npx wrangler tail. A 401 means the platform refused the
-// signed call; the bot's lazy cleanup still applies.
+// The Worker is scheduled-only: HTTP requests never trigger a sweep
+// and get a generic 404. Verify with the live logs instead:
+// npx wrangler tail. A 401 in the log means the platform refused
+// the signed call; the bot's lazy cleanup still applies.
 
 export default {
   async scheduled(event, env, ctx) {
     ctx.waitUntil(runCleanup(env));
   },
-  // Manual test: GET the Worker URL to run one sweep right now.
-  async fetch(request, env) {
-    const res = await runCleanup(env);
-    return new Response(JSON.stringify(res), {
-      headers: { 'content-type': 'application/json' },
-    });
+  // Scheduled-only, fail closed: knowing the Worker URL must never
+  // let anyone trigger a sweep. Every HTTP request gets the same
+  // generic response and runs nothing.
+  async fetch() {
+    return new Response('not found', { status: 404 });
   },
 };
 
 async function runCleanup(env) {
+  // Fail closed when unconfigured: placeholder OWNER_ID (0), a
+  // missing token or a missing app URL means no call is made.
+  if (!env?.BOT_TOKEN || !env?.APP_URL || !Number(env?.OWNER_ID)) {
+    console.log('cleanup skipped: not configured');
+    return { status: 0 };
+  }
   try {
     const initData = await buildInitData(env);
     const res = await fetch(`${env.APP_URL}/api/cleanup`, {
@@ -49,12 +58,12 @@ async function runCleanup(env) {
       },
       body: '{}',
     });
-    const body = await res.json().catch(() => ({}));
-    console.log('cleanup', res.status, JSON.stringify(body));
-    return { status: res.status, body };
-  } catch (err) {
-    console.log('cleanup failed', err?.message || err);
-    return { status: 0, error: String(err?.message || err) };
+    // Log the status only — never the response body.
+    console.log('cleanup', res.status);
+    return { status: res.status };
+  } catch {
+    console.log('cleanup failed');
+    return { status: 0 };
   }
 }
 
@@ -65,9 +74,7 @@ async function runCleanup(env) {
 async function buildInitData(env) {
   const user = JSON.stringify({
     id: Number(env.OWNER_ID),
-    first_name: 'Erfan',
-    username: 'erffan_hub',
-    language_code: 'fa',
+    first_name: 'Owner',
   });
   const authDate = Math.floor(Date.now() / 1000);
   const pairs = [

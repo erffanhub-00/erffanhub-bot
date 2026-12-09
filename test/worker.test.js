@@ -11,22 +11,25 @@ import { createHash, createHmac } from 'node:crypto';
 
 const worker = await import('../cleanup-worker/worker.js');
 
-test('worker calls /api/cleanup with a validly signed TMA initData', async () => {
+test('scheduled worker calls /api/cleanup with a validly signed TMA initData', async () => {
   let captured = null;
   globalThis.fetch = async (url, opts) => {
     captured = { url, opts };
     return { status: 200, json: async () => ({ deleted: 3, at: 1 }) };
   };
   const env = {
-    APP_URL: 'https://app8692409054.tgcloud.ai',
+    APP_URL: 'https://app0000000000.tgcloud.ai',
     OWNER_ID: '123456789',
-    BOT_TOKEN: '123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11',
+    BOT_TOKEN: 'TEST-BOT-TOKEN',
   };
-  const res = await worker.default.fetch(new Request('https://worker.example/'), env);
-  const out = JSON.parse(await res.text());
+  let scheduledRun = null;
+  await worker.default.scheduled({}, env, {
+    waitUntil(promise) { scheduledRun = promise; },
+  });
+  const out = await scheduledRun;
   assert.equal(out.status, 200);
-  assert.equal(out.body.deleted, 3);
-  assert.equal(captured.url, 'https://app8692409054.tgcloud.ai/api/cleanup');
+  assert.ok(!('body' in out), 'response body is never returned or logged');
+  assert.equal(captured.url, 'https://app0000000000.tgcloud.ai/api/cleanup');
   assert.equal(captured.opts.method, 'POST');
   assert.equal(captured.opts.body, '{}');
   const auth = captured.opts.headers.Authorization;
@@ -45,4 +48,40 @@ test('worker calls /api/cleanup with a validly signed TMA initData', async () =>
   assert.equal(params.get('hash'), expected);
   // auth_date is fresh (within the last minute).
   assert.ok(Math.abs(Date.now() / 1000 - Number(params.get('auth_date'))) < 60);
+});
+
+test('worker HTTP fetch never triggers cleanup and answers generically', async () => {
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls += 1;
+    return { status: 200, json: async () => ({}) };
+  };
+  const env = {
+    APP_URL: 'https://app0000000000.tgcloud.ai',
+    OWNER_ID: '123456789',
+    BOT_TOKEN: 'TEST-BOT-TOKEN',
+  };
+  const res = await worker.default.fetch(new Request('https://worker.example/'), env);
+  assert.equal(res.status, 404);
+  assert.equal(await res.text(), 'not found');
+  assert.equal(calls, 0);
+});
+
+test('worker fails closed while OWNER_ID is the placeholder', async () => {
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls += 1;
+    return { status: 200, json: async () => ({}) };
+  };
+  let scheduledRun = null;
+  await worker.default.scheduled({}, {
+    APP_URL: 'https://app0000000000.tgcloud.ai',
+    OWNER_ID: '0',
+    BOT_TOKEN: 'TEST-BOT-TOKEN',
+  }, {
+    waitUntil(promise) { scheduledRun = promise; },
+  });
+  const out = await scheduledRun;
+  assert.equal(out.status, 0);
+  assert.equal(calls, 0);
 });

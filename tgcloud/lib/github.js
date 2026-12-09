@@ -5,7 +5,7 @@
 
 import { fetch } from 'sdk';
 import { GITHUB_USER } from './config.js';
-import { parseGitHubRepos } from './pure.js';
+import { parseGitHubRepos, githubCacheUsable } from './pure.js';
 import { getGithubCache, setGithubCache } from './store.js';
 
 // Fetch the repo list with an injectable fetch (stubbed in tests).
@@ -25,10 +25,20 @@ export async function fetchRepos(fetchImpl) {
   }
 }
 
-// Get the projects: live first, cache on success, cache on failure.
+// Get the projects: a fresh cache is served as-is (10 minute TTL;
+// a forced refresh still waits at least a minute between live
+// fetches, so tapping refresh cannot burn the GitHub rate limit),
+// otherwise live first, cache on success, cache on failure.
 // Returns { repos, cachedAt, liveFailed }.
 export async function getProjects(forceRefresh) {
   const cache = await getGithubCache();
+  if (cache?.body && githubCacheUsable(cache.fetched_at, Date.now(), forceRefresh)) {
+    try {
+      return { repos: JSON.parse(cache.body), cachedAt: cache.fetched_at || null, liveFailed: false };
+    } catch {
+      // Corrupt cache: fall through to a live fetch.
+    }
+  }
   const live = await fetchRepos();
   if (live.ok) {
     await setGithubCache(JSON.stringify(live.repos));

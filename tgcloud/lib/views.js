@@ -282,7 +282,7 @@ export function txLine(t) {
   const sign = t.kind === 'purchase' || amount < 0 ? '➖' : '➕';
   const amountText = formatToman(Math.abs(amount));
   const kind =
-    t.kind === 'purchase' ? 'خرید' : t.kind === 'adjust' ? 'تغییر دستی' : 'شارژ';
+    t.kind === 'purchase' ? 'خرید' : t.kind === 'refund' ? 'برگشت خرید' : t.kind === 'adjust' ? 'تغییر دستی' : 'شارژ';
   const status =
     t.status === 'approved' ? 'تایید شده' : t.status === 'rejected' ? 'رد شده' : 'در انتظار';
   const file = t.file_id ? ` — ${t.file_id}` : '';

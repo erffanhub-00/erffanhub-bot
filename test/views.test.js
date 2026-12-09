@@ -262,8 +262,8 @@ test('wallet view shows the balance and the charge button', () => {
 });
 
 test('charge view shows the card number and preset amounts', () => {
-  const view = chargeView('6037991122334455');
-  assert.match(view.text, /6037991122334455/);
+  const view = chargeView('CARD-PLACEHOLDER');
+  assert.match(view.text, /CARD-PLACEHOLDER/);
   const buttons = view.reply_markup.inline_keyboard.flat();
   assert.ok(buttons.some((b) => b.callback_data === 'w:amt:50000'));
   assert.ok(buttons.some((b) => b.callback_data === 'w:amtc'));

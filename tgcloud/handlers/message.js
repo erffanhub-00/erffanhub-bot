@@ -26,7 +26,10 @@ import {
   parseAmount,
   categoryOptions,
   normalizeDigits,
-  isPremiumFile,
+  countPendingReceipts,
+  MAX_PENDING_RECEIPTS,
+  SUPPORT_COOLDOWN_MS,
+  SEARCH_COOLDOWN_MS,
 } from '../lib/pure.js';
 import {
   getSetting,
@@ -43,7 +46,9 @@ import {
   listCategories,
   getUser,
   getUserBalance,
-  setUserBalance,
+  setUserBalanceCas,
+  claimCooldown,
+  getPendingReceipts,
   listUserTransactions,
   insertTransaction,
   getTransactionByReceiptMessage,
@@ -62,8 +67,7 @@ import {
   getStatsUsers,
   getFileViewModel,
   countDownloads,
-  deliverParts,
-  purchaseFile,
+  purchaseAndDeliver,
   settleReceipt,
   receiptCaptionText,
   receiptApprovedText,
@@ -605,43 +609,60 @@ async function handleReceiptsGroupCommand(chatId, messageId, ownerId, text) {
 async function deliverPending(chatId, userId, from) {
   const raw = await getSetting(`pending_delivery:${userId}`);
   if (!raw) return false;
-  await deleteSetting(`pending_delivery:${userId}`);
   let pending;
   try {
     pending = JSON.parse(raw);
   } catch {
+    await deleteSetting(`pending_delivery:${userId}`);
     return false;
   }
-  if (!pending?.fileId) return false;
+  if (!pending?.fileId) {
+    await deleteSetting(`pending_delivery:${userId}`);
+    return false;
+  }
+  // Membership is re-checked at intake completion: arming the
+  // download while a member does not deliver after leaving.
+  if (!isOwner(userId) && !(await ensureMember(chatId, userId))) return true;
+  await deleteSetting(`pending_delivery:${userId}`);
   const model = await getFileViewModel(pending.fileId, pending.version || null);
   if (!model) {
     await showPrivate(chatId, userId, errorView('فایل پیدا نشد.'));
     return true;
   }
-  if (isPremiumFile(model.view)) {
-    const bought = await purchaseFile(from, model.view, model.view.version);
-    if (bought.error) {
-      await setSetting(
-        `pending_purchase:${userId}`,
-        JSON.stringify({ fileId: pending.fileId, version: model.view.version }),
-      );
-      await showPrivate(chatId, userId, premiumPayView(model.view, bought.balance));
-      return true;
-    }
+  // Charge and deliver as one step: atomic debit, no double charge
+  // on a retry, automatic refund when delivery fails.
+  const res = await purchaseAndDeliver(chatId, from, model, true);
+  if (res.error === 'insufficient') {
+    await setSetting(
+      `pending_purchase:${userId}`,
+      JSON.stringify({ fileId: pending.fileId, version: model.view.version }),
+    );
+    await showPrivate(chatId, userId, premiumPayView(model.view, res.balance));
+    return true;
   }
-  const res = await deliverParts(chatId, model.view, model.view.version, model.parts, from, true);
+  if (res.error === 'in_progress') {
+    await showPrivate(chatId, userId, errorView('در حال انجام است، کمی صبر کن.'));
+    return true;
+  }
   if (res.error) {
-    await showPrivate(chatId, userId, errorView(res.error));
-  } else {
-    // The phone prompt used a one-time reply keyboard, which hides
-    // the persistent menu — show the main menu to bring it back,
-    // so the chat never ends on a lone self-deleting file.
     await showPrivate(
       chatId,
       userId,
-      mainMenuView(isOwner(userId), (await listFiles()).length, await getUserBalance(userId)),
+      errorView(
+        (res.deliveryError || 'پرداخت انجام نشد. دوباره تلاش کن.') +
+          (res.refunded ? ' مبلغ خرید به کیف پولت برگشت.' : ''),
+      ),
     );
+    return true;
   }
+  // The phone prompt used a one-time reply keyboard, which hides
+  // the persistent menu — show the main menu to bring it back,
+  // so the chat never ends on a lone self-deleting file.
+  await showPrivate(
+    chatId,
+    userId,
+    mainMenuView(isOwner(userId), (await listFiles()).length, await getUserBalance(userId)),
+  );
   return true;
 }
 
@@ -721,10 +742,19 @@ async function handleMenuButton(chatId, messageId, userId, text) {
 
 async function handlePendingSearch(chatId, messageId, userId, text) {
   if (!(await getSetting(`pending_search:${userId}`))) return false;
+  if (!isOwner(userId) && !(await ensureMember(chatId, userId))) return true;
   const query = text.trim();
   await deleteSetting(`pending_search:${userId}`);
   if (!query) {
     await showPrivate(chatId, userId, searchPromptView('متن جستجو خالی است.'));
+    await deleteMessageBestEffort(chatId, messageId);
+    return true;
+  }
+  // Search scans the whole library: a short per-user cooldown
+  // keeps tap-spam from hammering it. The prompt stays armed.
+  if ((await claimCooldown(`rate:search:${userId}`, SEARCH_COOLDOWN_MS)) > 0) {
+    await setSetting(`pending_search:${userId}`, '1');
+    await showPrivate(chatId, userId, searchPromptView('کمی صبر کن و دوباره بفرست.'));
     await deleteMessageBestEffort(chatId, messageId);
     return true;
   }
@@ -777,6 +807,14 @@ async function handleReceiptPhoto(chatId, message, userId, from) {
   if (!RECEIPTS_GROUP_ID) {
     await deleteSetting(`pending_charge_receipt:${userId}`);
     await showPrivate(chatId, userId, errorView('گروه تراکنش‌ها هنوز تنظیم نشده است. صاحب بات باید آن را بسازد.'));
+    return true;
+  }
+  if (!isOwner(userId) && !(await ensureMember(chatId, userId))) return true;
+  // Cap undecided receipts per user so the receipts group cannot
+  // be flooded with pending top-ups.
+  if (countPendingReceipts(await getPendingReceipts(), userId) >= MAX_PENDING_RECEIPTS) {
+    await deleteSetting(`pending_charge_receipt:${userId}`);
+    await showPrivate(chatId, userId, errorView('چند رسید در انتظار تایید داری. صبر کن تا بررسی شوند، بعد دوباره بفرست.'));
     return true;
   }
   const sent = await api.sendPhoto({
@@ -890,8 +928,16 @@ async function handlePendingSupport(chatId, message, userId, from) {
   // A command cancels support mode instead of being forwarded.
   if ((message.text || '').trim().startsWith('/')) return false;
   await deleteSetting(`pending_support:${userId}`);
+  if (!isOwner(userId) && !(await ensureMember(chatId, userId))) return true;
   if (!OWNER_TELEGRAM_ID) {
     await showPrivate(chatId, userId, errorView('پشتیبانی هنوز تنظیم نشده است.'));
+    return true;
+  }
+  // One support message per cooldown window per user: re-arming
+  // support cannot flood the owner with forwards.
+  if (!isOwner(userId) && (await claimCooldown(`rate:support:${userId}`, SUPPORT_COOLDOWN_MS)) > 0) {
+    await deleteMessageBestEffort(chatId, message.message_id);
+    await showPrivate(chatId, userId, errorView('پیام قبلی‌ات به پشتیبانی فرستاده شده است. کمی صبر کن و دوباره بفرست.'));
     return true;
   }
   const who = from.username
@@ -1020,18 +1066,24 @@ async function handlePendingBalance(chatId, messageId, ownerId, text) {
     await deleteMessageBestEffort(chatId, messageId);
     return true;
   }
-  const oldBalance = Number(user.balance) || 0;
   await deleteSetting(`pending_balance:${ownerId}`);
-  const next = await setUserBalance(target, amount);
-  const delta = next - oldBalance;
-  if (delta !== 0) {
-    await insertTransaction({
-      userId: target,
-      username: user.username || null,
-      kind: 'adjust',
-      amount: delta,
-      status: 'approved',
-    });
+  // Compare-and-swap on the current balance; the ledger delta
+  // comes from the swap that actually landed.
+  const res = await setUserBalanceCas(target, amount);
+  const delta = res ? res.balance - res.previous : 0;
+  if (res && delta !== 0) {
+    try {
+      await insertTransaction({
+        userId: target,
+        username: user.username || null,
+        kind: 'adjust',
+        amount: delta,
+        status: 'approved',
+      });
+    } catch (err) {
+      await setUserBalanceCas(target, res.previous);
+      throw err;
+    }
   }
   const history = await getUserDownloads(target);
   const updated = await getUser(target);
@@ -1118,7 +1170,10 @@ export default async function (message, ctx) {
     // and deliver the pending file. Delivery never waits for a phone.
     if (message.contact) {
       const contact = message.contact;
-      if (!contact.user_id || contact.user_id === userId) {
+      if (!isOwner(userId) && !(await ensureMember(chatId, userId))) return;
+      // Only the sender's own contact counts: a forwarded contact
+      // card (or one without a user id) never sets the phone.
+      if (contact.user_id && Number(contact.user_id) === Number(userId)) {
         await setUserPhone(userId, contact.phone_number);
       }
       await deliverPending(chatId, userId, from);
