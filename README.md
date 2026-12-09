@@ -6,6 +6,8 @@ A public Telegram bot on **Telegram Serverless** (no server of its own to mainta
 
 **Bot:** [@erffanhubbot](https://t.me/erffanhubbot)
 
+## Features
+
 - **Force-join:** the bot is connected to his channel and a public group. On `/start` it checks membership in both; until the user joins, the menu stays locked.
 - **GitHub projects:** `/projects` fetches his public repos live from the GitHub API (name, description, language, stars, link), cached in SQLite so it still works when GitHub is down.
 - **Socials:** Telegram, X and GitHub links (editable in `tgcloud/lib/config.js`).
@@ -65,7 +67,17 @@ Receipts group (owner only):
 
 - `/rx <messageId> ok|no` — approve or reject a receipt by its message number (fallback for the ✅ / ❌ buttons)
 
-## Test
+## Project structure
+
+```text
+tgcloud/          Telegram Serverless handlers, endpoints and library code
+dashboard/        Owner-only Mini App dashboard
+cleanup-worker/   Optional Cloudflare Worker timer for message cleanup
+test/             Node test suite
+package.json      Scripts and package metadata
+```
+
+## Development
 
 ```sh
 npm test             # node --test "test/*.test.js"
@@ -79,7 +91,6 @@ MIT — see [LICENSE](LICENSE).
 ---
 
 ## Me
-
 [![Telegram](https://img.shields.io/badge/Telegram-erffan__hub-blue?style=for-the-badge&logo=telegram)](https://t.me/erffan_hub)
 [![Twitter](https://img.shields.io/badge/Twitter-@Erffanhub__00-000000?style=for-the-badge&logo=x&logoColor=white)](https://x.com/Erffanhub_00)
 [![Gist](https://img.shields.io/badge/Gist-Profile-000000?style=for-the-badge&logo=github)](https://gist.github.com/erffanhub-00)

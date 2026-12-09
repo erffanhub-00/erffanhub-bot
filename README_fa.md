@@ -6,6 +6,8 @@
 
 **ربات:** [@erffanhubbot](https://t.me/erffanhubbot)
 
+## امکانات
+
 - **عضویت اجباری:** ربات به کانال و یه گروه عمومی وصل است. موقع `/start` عضویت در هر دو را چک می‌کند؛ تا کاربر عضو نشود، منو قفل می‌ماند.
 - **پروژه‌های گیت‌هاب:** `/projects` ریپوهای عمومی او را زنده از GitHub API می‌گیرد (نام، توضیح، زبان، ستاره، لینک) و در SQLite کش می‌کند تا وقتی گیت‌هاب down است هم کار کند.
 - **شبکه‌های اجتماعی:** لینک‌های تلگرام، X و گیت‌هاب (قابل ویرایش در `tgcloud/lib/config.js`).
@@ -65,7 +67,17 @@
 
 - `/rx <messageId> ok|no` — تایید یا رد رسید با شماره پیام (جایگزین دکمه‌های ✅ / ❌)
 
-## تست
+## ساختار پروژه
+
+```text
+tgcloud/          هندلرها، اندپوینت‌ها و کد کتابخانه‌ای Telegram Serverless
+dashboard/        داشبورد Mini App مخصوص صاحب
+cleanup-worker/   ورکر اختیاری Cloudflare برای تایمر پاک‌سازی پیام‌ها
+test/             تست‌های Node
+package.json      اسکریپت‌ها و متادیتای پکیج
+```
+
+## توسعه
 
 ```sh
 npm test             # node --test "test/*.test.js"
@@ -79,7 +91,6 @@ MIT — فایل [LICENSE](LICENSE) را ببینید.
 ---
 
 ## Me
-
 [![Telegram](https://img.shields.io/badge/Telegram-erffan__hub-blue?style=for-the-badge&logo=telegram)](https://t.me/erffan_hub)
 [![Twitter](https://img.shields.io/badge/Twitter-@Erffanhub__00-000000?style=for-the-badge&logo=x&logoColor=white)](https://x.com/Erffanhub_00)
 [![Gist](https://img.shields.io/badge/Gist-Profile-000000?style=for-the-badge&logo=github)](https://gist.github.com/erffanhub-00)
