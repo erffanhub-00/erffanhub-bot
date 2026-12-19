@@ -1,4 +1,4 @@
-# AGENTS.md — Erffan Hub Community Assistant (v3.0.0)
+# AGENTS.md — Erffan Hub Community Assistant (v3.1.0)
 
 ## What this is
 
@@ -10,19 +10,26 @@ entirely — do not bring them back.
 ## The five places — one job each
 
 - **Channel** Erffan Hub: official public output only. The bot only
-  posts approved member builds/questions there.
+  posts member builds there (never questions).
 - **Public group** «بحث و کمک» (`GROUP_ID`): members talk/help. The
-  bot only cleans service messages, removes spam, and takes
-  `/report` (reply-based).
+  bot cleans service messages, removes spam, takes `/report`
+  (reply-based), and posts owner-approved questions there.
 - **Bot private chat**: member intake + menu (five shelves, rules,
-  links, submit build/question).
+  links, submit build/question) on ONE screen message edited in
+  place; navigation never sends a new message.
 - **Control group** «اتاق فرمان» (`DB_GROUP_ID`, the old DB group):
-  ACTION ONLY. Pending submission/report cards and repeat-offender
-  alerts, owner tools (`/pending`, `/settings`, `/stats`, `/idea`,
-  `/banword`, `/unbanword`). Every message needs the owner's
-  decision; resolved cards are deleted — inbox-zero. No history.
+  ACTION ONLY. One compact card per pending item, report cards,
+  repeat-offender alerts, owner tools (`/pending`, `/settings`,
+  `/stats`, `/idea`, `/banword`, `/unbanword`, `/cancel`) sharing
+  ONE edited tool message; owner command messages are deleted.
+  Question card: ✍️ answer privately / 📣 publish to «بحث و کمک» /
+  ❌ close. Build card: ✅ publish to channel / ✍️ message maker
+  (stays pending) / ❌ reject. Answer/message writing is captured
+  from the owner's next control message (state persisted in
+  settings, cancel restores the card). Resolved cards are deleted
+  — inbox-zero. No history, no duplicate cards.
 - **Archive group** «آرشیو» (`RECEIPTS_GROUP_ID`, the old receipts
-  group): RECORD ONLY. Published builds/questions with channel
+  group): RECORD ONLY. Published builds, answered questions (Q&A),
   link, moderation log, stats snapshots, idea bank (`#ایده`). No
   buttons, no decisions, ever.
 

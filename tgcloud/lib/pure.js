@@ -219,11 +219,12 @@ export function validateSubmission(kind, text) {
   if (body.length < LIMITS.minText) {
     return {
       ok: false,
-      error: `متن خیلی کوتاه است؛ دست‌کم ${LIMITS.minText} حرف بنویس تا بقیه بفهمند چه ساخته‌ای یا سؤالت چیست.`,
+      retry: true,
+      error: `متن خیلی کوتاه است؛ دست‌کم ${LIMITS.minText} حرف بنویس تا معلوم شود چه ساخته‌ای یا سؤالت چیست.`,
     };
   }
   if (body.length > LIMITS.maxText) {
-    return { ok: false, error: `متن خیلی بلند است؛ حداکثر ${LIMITS.maxText} حرف.` };
+    return { ok: false, retry: true, error: `متن خیلی بلند است؛ حداکثر ${LIMITS.maxText} حرف.` };
   }
   return { ok: true, text: body };
 }
@@ -266,7 +267,7 @@ export function startText() {
     '',
     shelves,
     '',
-    'ساخته‌ت را بفرست تا در کانال منتشر شود، یا سؤالت را بپرس تا بقیه کمک کنند.',
+    'ساخته‌ت را بفرست تا در کانال منتشر شود، یا سؤالت را بپرس تا جواب بگیری.',
     '',
     'Learn · Build · Share',
   ].join('\n');
@@ -324,7 +325,7 @@ export function submitPromptText(kind) {
     'سؤالت را بفرست 🆘',
     '',
     'کامل بنویس: چه می‌خواستی، چه شد، چه خطایی گرفتی.',
-    'بعد از تأیید، با اسم خودت در کانال منتشر می‌شود تا بقیه جواب بدهند.',
+    'عرفان یا خودش همین‌جا جوابت را می‌دهد، یا سؤالت را در گروه بحث و کمک می‌گذارد تا اعضا جواب بدهند.',
     '',
     'برای لغو بنویس /cancel',
   ].join('\n');
@@ -346,7 +347,7 @@ export function controlSubmissionText(sub) {
 
 export function channelPostText(sub) {
   const kind = SUBMISSION_KINDS[sub.kind] || SUBMISSION_KINDS.build;
-  const head = sub.kind === 'build' ? '🚀 ساخته یکی از اعضا' : '🆘 سؤال یکی از اعضا';
+  const head = '🚀 ساخته یکی از اعضا';
   return truncate(
     [head, '', sub.text, '', `از: ${authorCredit(sub)}`, '', kind.tag].join('\n'),
     1000,
@@ -357,22 +358,6 @@ export function channelPostLink(cfg, messageId) {
   if (!messageId) return null;
   const base = String(cfg.channelUrl || '').replace(/\/$/, '');
   return base ? `${base}/${messageId}` : null;
-}
-
-export function archiveSubmissionText(sub, decision, postLink) {
-  const kind = SUBMISSION_KINDS[sub.kind] || SUBMISSION_KINDS.build;
-  if (decision === 'approved') {
-    const lines = [
-      `✅ ${kind.label} منتشر شد ${kind.tag}`,
-      '',
-      truncate(sub.text, 600),
-      '',
-      `از: ${authorCredit(sub)}`,
-    ];
-    if (postLink) lines.push('', 'پست کانال:', postLink.replace('https://', ''));
-    return lines.join('\n');
-  }
-  return `❌ ${kind.label} رد شد — از: ${authorCredit(sub)}\n${truncate(sub.text, 300)}`;
 }
 
 export function archiveSpamText({ user, reason, text }) {
@@ -434,9 +419,10 @@ export function statsText(stats) {
   if (stats.groupMembers != null) lines.push(`اعضای گروه بحث و کمک: ${stats.groupMembers}`);
   lines.push(
     `کاربران ربات: ${stats.users}`,
-    `ساخته و سؤال در صف بررسی: ${stats.pending}`,
-    `منتشرشده: ${stats.approved}`,
-    `ردشده: ${stats.rejected}`,
+    `در صف بررسی: ${stats.pending}`,
+    `منتشرشده: ${stats.published}`,
+    `سؤال جواب‌داده‌شده: ${stats.answered}`,
+    `رد/بسته‌شده: ${stats.rejected + stats.closed}`,
     `اسپم حذف‌شده: ${stats.spam}`,
     `گزارش‌های اعضا: ${stats.reports}`,
     `ایده‌های ذخیره‌شده: ${stats.ideas}`,
@@ -451,8 +437,77 @@ export function pendingText(rows) {
     const kind = SUBMISSION_KINDS[r.kind] || SUBMISSION_KINDS.build;
     lines.push(`${kind.emoji} ${kind.label} از ${authorCredit(r)}: ${truncate(r.text, 80)}`);
   }
-  lines.push('', 'اگر کارت یک مورد گم شده، دکمه‌اش را بزن تا دوباره در اتاق فرمان بیاید.');
+  lines.push('', 'دکمه هر مورد، کارتش را تازه می‌کند؛ کارت قبلی حذف می‌شود.');
   return lines.join('\n');
+}
+
+
+export function waitingReplyText(sub, mode) {
+  const kind = SUBMISSION_KINDS[sub.kind] || SUBMISSION_KINDS.build;
+  return truncate(
+    [
+      mode === 'answer' ? '✍️ جوابت را همین‌جا بنویس' : '✍️ پیامت به سازنده را همین‌جا بنویس',
+      '',
+      `${kind.emoji} ${kind.label} از ${authorCredit(sub)}:`,
+      sub.text,
+      '',
+      'پیام بعدی‌ات در اتاق فرمان گرفته و خصوصی برایش فرستاده می‌شود.',
+      'برای لغو: دکمه زیر یا /cancel',
+    ].join('\n'),
+    1000,
+  );
+}
+
+export function groupQuestionText(sub) {
+  return truncate(
+    ['🆘 سؤال یکی از اعضا', '', sub.text, '', `از: ${authorCredit(sub)}`, '', '#کمک'].join('\n'),
+    1000,
+  );
+}
+
+export function groupPostLink(cfg, messageId) {
+  if (!messageId) return null;
+  const base = String(cfg.groupUrl || '').replace(/\/$/, '');
+  return base ? `${base}/${messageId}` : null;
+}
+
+// One compact archive record per resolved item. No buttons, ever.
+export function archiveOutcomeText(sub, outcome, extra = {}) {
+  const kind = SUBMISSION_KINDS[sub.kind] || SUBMISSION_KINDS.build;
+  const who = authorCredit(sub);
+  if (outcome === 'published' && sub.kind === 'build') {
+    const lines = [`✅ ساخته منتشر شد #ساخته_من — از: ${who}`, truncate(sub.text, 500)];
+    if (extra.link) lines.push('پست کانال:', extra.link.replace('https://', ''));
+    return lines.join('\n');
+  }
+  if (outcome === 'published') {
+    const lines = [`📣 سؤال در بحث و کمک منتشر شد #کمک — از: ${who}`, truncate(sub.text, 500)];
+    if (extra.link) lines.push('پست گروه:', extra.link.replace('https://', ''));
+    return lines.join('\n');
+  }
+  if (outcome === 'answered') {
+    return [
+      `💬 سؤال جواب داده شد — از: ${who}`,
+      `س: ${truncate(sub.text, 400)}`,
+      `ج: ${truncate(extra.answer || '', 600)}`,
+    ].join('\n');
+  }
+  if (outcome === 'closed') return `❌ سؤال بسته شد — از: ${who}\n${truncate(sub.text, 300)}`;
+  return `❌ ساخته رد شد — از: ${who}\n${truncate(sub.text, 300)}`;
+}
+
+export function answerDeliveryText(sub, answer) {
+  return truncate(
+    ['💬 جواب سؤالت رسید', '', `سؤالت: ${sub.text}`, '', `جواب عرفان: ${answer}`].join('\n'),
+    3500,
+  );
+}
+
+export function makerMessageText(sub, text) {
+  return truncate(
+    ['✍️ پیام عرفان درباره ساخته‌ت', '', `ساخته‌ت: ${truncate(sub.text, 400)}`, '', text].join('\n'),
+    3500,
+  );
 }
 
 export function parseSettings(raw) {

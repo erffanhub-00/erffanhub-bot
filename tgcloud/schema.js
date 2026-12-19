@@ -36,9 +36,13 @@ export const users = table('users', {
 });
 
 // Member builds/questions waiting for, or decided by, the owner.
-// status: 'pending' (card sits in the control group) -> 'approved'
-// (published to the channel, recorded in the archive) or 'rejected'
-// (one archive line). The control card is deleted on decision.
+// status: 'pending' (card sits in the control group) ->
+// 'published' (build to channel / question to discussion group),
+// 'answered' (owner answered the question privately), 'rejected'
+// (build) or 'closed' (question). The control card is deleted on
+// resolution; the archive keeps one compact record.
+// Migration note (v3.1.0): `answer_text` is new — `tgcloud migrate`
+// adds the column; old 'approved' rows simply stay as history.
 export const submissions = table('submissions', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   // 'build' | 'question'
@@ -51,6 +55,7 @@ export const submissions = table('submissions', {
   status: text('status').notNull().default('pending'),
   control_message_id: integer('control_message_id'),
   channel_message_id: integer('channel_message_id'),
+  answer_text: text('answer_text'),
   created_at: integer('created_at').default(sql`(unixepoch())`),
   decided_at: integer('decided_at'),
 });

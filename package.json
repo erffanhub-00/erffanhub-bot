@@ -1,5 +1,5 @@
 {
-  "description": "Erffan Hub community assistant — Telegram bot for the Erffan Hub community (member build/question submissions with owner approval, group cleaner, anti-spam, control room + archive) on Telegram Serverless.",
+  "description": "Erffan Hub community assistant — Telegram bot for the Erffan Hub community (member builds published to the channel, questions answered by the owner or posted to the discussion group, group cleaner, anti-spam, control room + archive) on Telegram Serverless.",
   "devDependencies": {
     "@tgcloud/cli": "^0.2.0"
   },
@@ -13,5 +13,5 @@
     "test": "node --test \"test/*.test.js\""
   },
   "type": "module",
-  "version": "3.0.0"
+  "version": "3.1.0"
 }

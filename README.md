@@ -12,8 +12,8 @@ files, no wallet, no force-join, no dashboard.
 | **Channel** Erffan Hub | Official public output only |
 | **Public group** «بحث و کمک» | Members talk and help each other |
 | **Bot private chat** | Member intake + menu |
-| **Control group** «اتاق فرمان» (private, owner + bot) | **Action only** — pending approvals, reports, alerts. Every message needs the owner's decision; when resolved, the bot deletes it. Inbox-zero. |
-| **Archive group** «آرشیو» (private, owner + bot) | **Record only** — published builds/questions with the channel link, moderation log, stats snapshots, idea bank. No buttons, no decisions. |
+| **Control group** «اتاق فرمان» (private, owner + bot) | **Action only** — pending cards, reports, alerts. Every message needs the owner's decision; when resolved, the bot deletes it. Inbox-zero. |
+| **Archive group** «آرشیو» (private, owner + bot) | **Record only** — published builds, answered questions (Q&A), moderation log, stats snapshots, idea bank. No buttons, no decisions. |
 
 Principle: **control = present/action, archive = past/record.** The
 bot moves every item from control to archive after the decision.
@@ -24,16 +24,25 @@ becomes «آرشیو». Their IDs in `config.js` do not change.
 
 ## What it does
 
-- **Member submissions** — a member sends a build or a question in
-  the bot's private chat (text/link, photo optional). It lands in
-  the control group with ✅ approve / ❌ reject buttons. Approve
-  publishes it to the channel with the right hashtag (`#ساخته_من`
-  for builds, `#کمک` for questions) and the author's credit,
-  records the final entry in the archive, notifies the member, and
-  deletes the control card. Reject notifies the member politely,
-  logs one line in the archive, and deletes the card. One pending
-  submission per member, with a daily cap, so the queue cannot be
-  spammed.
+- **Clean message management** — the private chat is ONE screen
+  message edited in place (menu, rules, links, prompts, status);
+  navigation never stacks new messages, and the member's own
+  command/submission messages are deleted. Owner tools in the
+  control group share one edited message; re-sending a card
+  deletes the old card first. Every state change edits or deletes
+  the existing message.
+- **Questions are answered, not approved** — a member asks in the
+  bot's private chat; the card in «اتاق فرمان» offers
+  ✍️ جواب بده (write the answer right there; it is sent privately
+  to the asker quoting the question, Q&A recorded in the archive),
+  📣 انتشار در بحث و کمک (post it to the discussion group with
+  `#کمک` so members answer; asker gets the link), or ❌ بستن.
+- **Builds are published** — the card offers ✅ انتشار در کانال
+  (`#ساخته_من`, author credit, archive record, member notified,
+  card deleted), ✍️ پیام به سازنده (private message to the maker;
+  the build stays pending so publish/reject still work), or ❌ رد.
+  One pending submission per member with a daily cap (the owner is
+  exempt, so he can test his own bot).
 - **Group cleaner** — join/leave and other service messages in
   «بحث و کمک» are deleted automatically, so members never see
   "X joined the group" lines.
@@ -58,7 +67,7 @@ becomes «آرشیو». Their IDs in `config.js` do not change.
 1. **Rename the two private groups**: old DB group → `اتاق فرمان`,
    old receipts group → `آرشیو`. Only you and the bot inside each.
 2. **Bot admin rights**:
-   - Channel: admin with **post messages** (to publish approvals).
+   - Channel: admin with **post messages** (to publish builds).
    - «بحث و کمک»: admin with **delete messages** (cleaner +
      anti-spam).
    - «اتاق فرمان» and «آرشیو»: admin with **delete messages**
@@ -79,18 +88,23 @@ becomes «آرشیو». Their IDs in `config.js` do not change.
    npx tgcloud push
    npx tgcloud migrate
    ```
-   `migrate` adds the new tables/columns. The old file-library
-   tables stay in the database, unused and harmless.
+   `migrate` adds the new tables/columns (v3.1.0 adds
+   `submissions.answer_text`). The old file-library tables stay in
+   the database, unused and harmless.
 
 ## Test checklist (after deploy)
 
-- [ ] `/start` in the bot's private chat shows the five shelves.
+- [ ] `/start` shows the five shelves; tapping rules/links/submit
+      edits the same message — nothing stacks up.
 - [ ] Submit a build → card appears in «اتاق فرمان» only.
-- [ ] Approve it → post appears in the channel with `#ساخته_من`,
-      record with the post link appears in «آرشیو», card is gone
-      from «اتاق فرمان», member gets the published notice.
-- [ ] Submit a question and reject it → nothing on the channel,
-      one line in «آرشیو», card gone, member notified.
+- [ ] Publish it → post in the channel with `#ساخته_من`, record
+      with the post link in «آرشیو», card gone, member notified.
+- [ ] Ask a question, tap ✍️ جواب بده, write the answer in
+      «اتاق فرمان» → asker receives it privately quoting the
+      question, Q&A in «آرشیو», card gone.
+- [ ] Ask another, tap 📣 → question in «بحث و کمک» with `#کمک`,
+      asker gets the link. Close a third → asker notified, one
+      archive line.
 - [ ] A new account joins «بحث و کمک» → no "joined" line stays.
 - [ ] That new account posts a link → message deleted, log line in
       «آرشیو», nothing in «اتاق فرمان».

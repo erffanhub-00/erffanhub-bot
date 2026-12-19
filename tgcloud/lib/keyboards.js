@@ -18,11 +18,34 @@ export function backKeyboard() {
   return { inline_keyboard: [[btn('🏠 منوی اصلی', 'nav:home')]] };
 }
 
-// Control-group decision buttons for a pending submission.
-export function decisionKeyboard(id) {
+// A question is to be ANSWERED first; publishing to the group is
+// the alternative, closing is the exit.
+export function questionKeyboard(id) {
   return {
-    inline_keyboard: [[btn('✅ تأیید و انتشار', `ok:${id}`), btn('❌ رد', `no:${id}`)]],
+    inline_keyboard: [
+      [btn('✍️ جواب بده', `qans:${id}`)],
+      [btn('📣 انتشار در بحث و کمک', `qpub:${id}`), btn('❌ بستن', `qclose:${id}`)],
+    ],
   };
+}
+
+// A build is published, messaged about, or rejected.
+export function buildKeyboard(id) {
+  return {
+    inline_keyboard: [
+      [btn('✅ انتشار در کانال', `bpub:${id}`)],
+      [btn('✍️ پیام به سازنده', `bmsg:${id}`), btn('❌ رد', `brej:${id}`)],
+    ],
+  };
+}
+
+export function cardKeyboard(sub) {
+  return sub.kind === 'question' ? questionKeyboard(sub.id) : buildKeyboard(sub.id);
+}
+
+// Shown on the card while the owner is writing an answer/message.
+export function cancelReplyKeyboard() {
+  return { inline_keyboard: [[btn('↩️ لغو و برگشت به کارت', 'cancelreply')]] };
 }
 
 // Control-group decision buttons for a member report.

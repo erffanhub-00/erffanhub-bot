@@ -13,7 +13,7 @@ import {
   isDuplicatePending,
   startText,
   channelPostText,
-  archiveSubmissionText,
+  archiveOutcomeText,
   parseSettings,
   parseBannedWords,
   DEFAULT_BANNED_WORDS,
@@ -131,7 +131,7 @@ test('submission validation and rate limits', () => {
     submissionRateCheck([{ status: 'pending', created_at: now }], now).ok,
     false,
   );
-  const threeToday = [0, 1, 2].map(() => ({ status: 'approved', created_at: now - 1000 }));
+  const threeToday = [0, 1, 2].map(() => ({ status: 'published', created_at: now - 1000 }));
   assert.equal(submissionRateCheck(threeToday, now).ok, false);
   assert.equal(
     isDuplicatePending([{ status: 'pending', text: 'همان متن' }], 'همان متن'),
@@ -152,12 +152,13 @@ test('texts are RTL-safe: hashtags at line ends, links on own lines', () => {
   });
   assert.ok(post.trimEnd().endsWith('#ساخته_من'));
   assert.ok(post.includes('@someone'));
-  const archive = archiveSubmissionText(
+  const archive = archiveOutcomeText(
     { kind: 'question', text: 'چطور شروع کنم؟', username: 'someone' },
-    'approved',
-    'https://t.me/erffan_hub/123',
+    'published',
+    { link: 'https://t.me/erffanhub/123' },
   );
-  assert.ok(archive.includes('t.me/erffan_hub/123'));
+  assert.ok(archive.includes('t.me/erffanhub/123'));
+  assert.ok(archive.includes('#کمک'));
 });
 
 test('settings default ON, banned words fall back to defaults', () => {
