@@ -1,7 +1,7 @@
 {
   "description": "Erffan Hub start-only Telegram bot — one welcome message pointing to the channel Direct Messages (Telegram Serverless).",
   "devDependencies": {
-    "@tgcloud/cli": "^0.2.0"
+    "@tgcloud/cli": "^0.3.0"
   },
   "engines": {
     "node": ">=18"
