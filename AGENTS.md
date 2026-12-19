@@ -1,4 +1,4 @@
-# AGENTS.md — Erffan Hub Start-Only Bot (v5.1.0)
+# AGENTS.md — Erffan Hub Start-Only Bot (v5.2.0)
 
 ## What this is
 
@@ -7,7 +7,9 @@ Erfan's decision 2026-12-19): «فقط پیام استارت بماند، بقی
 شود».** The bot does ONE thing: in private chat, `/start`,
 `/help`, or any message → ONE welcome message (edited/replaced
 in place, never stacks; the user's message deleted where
-possible) with URL buttons only: 💬 پیام به عرفان (channel
+possible) with colored rich-message URL buttons inside the bubble
+(v5.2.0, Bot API 10.3; inline-keyboard fallback on rejection):
+💬 پیام به عرفان (channel
 Direct Messages, `https://t.me/erffan_hub?direct` derived from
 `CHANNEL_URL`), 📣 کانال, 👥 بحث و کمک, 🌐 سایت (omitted if
 `SITE_URL = ''`).
@@ -31,7 +33,12 @@ posts to the channel or group.
   (`{ api, store, cfg }`), tested with fakes.
 - `tgcloud/lib/pure.js` — URL config resolution, DM URL,
   welcome text.
-- `tgcloud/lib/keyboards.js` — the welcome URL buttons.
+- `tgcloud/lib/keyboards.js` — the welcome URL button rows.
+- `tgcloud/lib/rich-buttons.js` — small rich-buttons helper
+  (builders + send/edit with inline-keyboard fallback). The sdk
+  `api` proxy dispatches any Bot API method by name, so
+  `sendRichMessage` needs no SDK update; failures throw with
+  `.code`/`.description`.
 - `tgcloud/lib/store.js` + `tgcloud/schema.js` — `settings` is
   the only table; it remembers each user's live welcome message
   id. All legacy tables were dropped live on 2026-12-19; no

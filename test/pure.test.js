@@ -61,6 +61,8 @@ test('welcome keyboard: DM, channel, group, site URL buttons only', () => {
     ['💬 پیام به عرفان', '📣 کانال Erffan Hub', '👥 بحث و کمک', '🌐 سایت'],
   );
   assert.equal(flat[0].url, 'https://t.me/erffan_hub?direct');
+  assert.equal(flat[0].style, 'primary');
+  assert.equal(flat[1].style, 'success');
   assert.ok(flat.every((b) => b.url && !b.callback_data));
 });
 

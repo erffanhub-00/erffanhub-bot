@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createFlow } from '../tgcloud/lib/flow.js';
 import { resolveConfig, welcomeText } from '../tgcloud/lib/pure.js';
 
-function makeWorld(cfg = resolveConfig({})) {
+function makeWorld(cfg = resolveConfig({}), { richFails = false } = {}) {
   const calls = [];
   const sent = [];
   const edited = [];
@@ -11,6 +11,15 @@ function makeWorld(cfg = resolveConfig({})) {
   const answered = [];
   let nextMessageId = 100;
   const api = {
+    async sendRichMessage(args) {
+      calls.push(['sendRichMessage', args]);
+      if (richFails) {
+        throw Object.assign(new Error('Bad Request'), { code: 400 });
+      }
+      const message_id = nextMessageId++;
+      sent.push({ message_id, ...args });
+      return { message_id };
+    },
     async sendMessage(args) {
       calls.push(['sendMessage', args]);
       const message_id = nextMessageId++;
@@ -23,6 +32,7 @@ function makeWorld(cfg = resolveConfig({})) {
       const m = sent.find((x) => x.chat_id === args.chat_id && x.message_id === args.message_id);
       if (!m) throw new Error('message to edit not found');
       m.text = args.text;
+      m.rich_message = args.rich_message;
       m.reply_markup = args.reply_markup;
       return true;
     },
@@ -56,15 +66,36 @@ const privateMsg = (id, text = '/start') => ({
   text,
 });
 
-test('/start sends the welcome with URL buttons, deletes the command', async () => {
+const richButtons = (msg) =>
+  msg.rich_message.blocks.filter((b) => b.type === 'buttons').flatMap((b) => b.buttons);
+
+test('/start sends the welcome with rich URL buttons inside, deletes the command', async () => {
   const w = makeWorld();
   await w.flow.handleMessage(privateMsg(1));
   assert.equal(w.sent.length, 1);
   assert.equal(w.sent[0].chat_id, 7);
+  assert.equal(w.sent[0].reply_markup, undefined); // buttons live inside
+  assert.equal(w.sent[0].rich_message.is_rtl, true);
+  const paragraphs = w.sent[0].rich_message.blocks
+    .filter((b) => b.type === 'paragraph')
+    .map((b) => b.text)
+    .join('\n\n');
+  assert.equal(paragraphs, welcomeText());
+  const buttons = richButtons(w.sent[0]);
+  assert.equal(buttons[0].url, 'https://t.me/erffan_hub?direct');
+  assert.equal(buttons[0].style, 'primary');
+  assert.equal(buttons[1].style, 'success');
+  assert.deepEqual(w.deleted, [{ chat_id: 7, message_id: 1 }]);
+});
+
+test('rich rejected by Telegram → same welcome as inline keyboard', async () => {
+  const w = makeWorld(resolveConfig({}), { richFails: true });
+  await w.flow.handleMessage(privateMsg(1));
+  assert.equal(w.sent.length, 1);
   assert.equal(w.sent[0].text, welcomeText());
   const buttons = w.sent[0].reply_markup.inline_keyboard.flat();
+  assert.equal(buttons.length, 4);
   assert.equal(buttons[0].url, 'https://t.me/erffan_hub?direct');
-  assert.deepEqual(w.deleted, [{ chat_id: 7, message_id: 1 }]);
 });
 
 test('repeat messages edit the same welcome — never stacks', async () => {
@@ -75,6 +106,7 @@ test('repeat messages edit the same welcome — never stacks', async () => {
   assert.equal(w.sent.length, 1);
   assert.equal(w.edited.length, 2);
   assert.ok(w.edited.every((e) => e.message_id === w.sent[0].message_id));
+  assert.ok(w.edited.every((e) => e.rich_message && !e.reply_markup));
 });
 
 test('welcome deleted by user is replaced, old id cleaned up', async () => {
@@ -118,6 +150,5 @@ test('legacy callback: toast + message deleted, nothing else', async () => {
 test('zero config still sends the default welcome', async () => {
   const w = makeWorld(resolveConfig({ CHANNEL_URL: '', GROUP_URL: '', SITE_URL: '' }));
   await w.flow.handleMessage(privateMsg(1));
-  assert.equal(w.sent[0].text, welcomeText());
-  assert.equal(w.sent[0].reply_markup.inline_keyboard.flat().length, 3);
+  assert.equal(richButtons(w.sent[0]).length, 3);
 });

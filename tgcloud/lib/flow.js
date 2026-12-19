@@ -2,13 +2,15 @@
 // can be tested with fakes. Handlers only wire the real sdk in.
 //
 // START-ONLY (v5.0.0): /start, /help, or any private message →
-// ONE welcome message with URL buttons, edited/replaced in place
+// ONE welcome message with colored rich-message URL buttons inside
+// the bubble (inline-keyboard fallback), edited/replaced in place
 // so it never stacks. Group/channel messages are ignored
 // completely. Legacy callback buttons just get a toast and their
 // message deleted. Nothing else exists.
 
 import { welcomeText } from './pure.js';
-import { welcomeKeyboard } from './keyboards.js';
+import { welcomeRows } from './keyboards.js';
+import { editRich, sendRich } from './rich-buttons.js';
 
 export function createFlow({ api, store, cfg }) {
   async function deleteBestEffort(chatId, messageId) {
@@ -24,7 +26,7 @@ export function createFlow({ api, store, cfg }) {
   // otherwise replace it and delete the old one.
   async function showWelcome(userId) {
     const text = welcomeText();
-    const replyMarkup = welcomeKeyboard(cfg);
+    const rows = welcomeRows(cfg);
     const key = `pointer:${userId}`;
     let existingId = null;
     try {
@@ -34,12 +36,7 @@ export function createFlow({ api, store, cfg }) {
     }
     if (existingId && typeof api.editMessageText === 'function') {
       try {
-        await api.editMessageText({
-          chat_id: userId,
-          message_id: existingId,
-          text,
-          reply_markup: replyMarkup,
-        });
+        await editRich(api, userId, existingId, text, rows);
         return;
       } catch {
         // Deleted or uneditable — fall through and replace it.
@@ -47,7 +44,7 @@ export function createFlow({ api, store, cfg }) {
     }
     let sent = null;
     try {
-      sent = await api.sendMessage({ chat_id: userId, text, reply_markup: replyMarkup });
+      sent = await sendRich(api, userId, text, rows);
     } catch {
       return;
     }

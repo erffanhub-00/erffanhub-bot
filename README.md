@@ -8,7 +8,10 @@ Telegram Serverless. It does exactly one thing, and does it cleanly.
 ## What it does
 
 Send `/start` — or anything else — in a private chat and the bot
-answers with one welcome message and four buttons:
+answers with one welcome message. Its buttons are colored
+rich-message buttons living inside the message bubble itself
+(Bot API 10.3), with a classic inline keyboard as automatic
+fallback if Telegram ever rejects the rich form:
 
 - 💬 **پیام به عرفان** — opens the channel's Direct Messages, where
   questions and builds actually go
@@ -31,6 +34,9 @@ bot never posts there and needs no admin rights anywhere.
   tested with fakes.
 - `tgcloud/lib/pure.js` — welcome text and link resolution.
 - `tgcloud/lib/keyboards.js` — the welcome buttons.
+- `tgcloud/lib/rich-buttons.js` — the small rich-buttons helper:
+  colored in-bubble buttons (URL / callback / copy / disabled),
+  send/edit with inline-keyboard fallback, no dependencies.
 - `tgcloud/lib/store.js` + `tgcloud/schema.js` — one small
   `settings` table that remembers each user's live welcome message
   id. Nothing else is stored.
