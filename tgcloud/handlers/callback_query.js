@@ -1,6 +1,5 @@
-// Callback handler: wires the real sdk into lib/flow.js.
-// The only live buttons are the owner's report / ban actions in his
-// private chat; legacy buttons delete their message with a toast.
+// Callback handler: no live buttons exist; legacy ones get a
+// toast and their message deleted (see lib/flow.js).
 
 import { api } from 'sdk';
 import * as rawConfig from '../lib/config.js';

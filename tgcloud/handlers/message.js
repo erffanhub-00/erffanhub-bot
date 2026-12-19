@@ -1,5 +1,4 @@
 // Message handler: wires the real sdk into lib/flow.js.
-// All logic lives there; this file only builds the dependencies.
 // Config is imported as a namespace so a missing/extra key in the
 // owner's local config.js can never break the compile.
 
