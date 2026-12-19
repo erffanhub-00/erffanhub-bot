@@ -1,6 +1,6 @@
 // Callback handler: wires the real sdk into lib/flow.js.
-// Decision buttons only work for the owner inside the control group;
-// archive messages never carry buttons.
+// The only live buttons are the owner's report / ban actions in his
+// private chat; legacy buttons delete their message with a toast.
 
 import { api } from 'sdk';
 import * as rawConfig from '../lib/config.js';
