@@ -1,4 +1,4 @@
-# AGENTS.md — Erffan Hub Community Assistant (v3.1.0)
+# AGENTS.md — Erffan Hub Community Assistant (v3.1.1)
 
 ## What this is
 
@@ -16,7 +16,11 @@ entirely — do not bring them back.
   (reply-based), and posts owner-approved questions there.
 - **Bot private chat**: member intake + menu (five shelves, rules,
   links, submit build/question) on ONE screen message edited in
-  place; navigation never sends a new message.
+  place; navigation never sends a new message. Member
+  notifications (answer, published, closed, rejected, owner
+  message) are SEPARATE standalone messages with no buttons —
+  never edits of the screen; the home screen is refreshed below
+  them (old screen deleted, stored id updated).
 - **Control group** «اتاق فرمان» (`DB_GROUP_ID`, the old DB group):
   ACTION ONLY. One compact card per pending item, report cards,
   repeat-offender alerts, owner tools (`/pending`, `/settings`,

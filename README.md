@@ -27,10 +27,12 @@ becomes «آرشیو». Their IDs in `config.js` do not change.
 - **Clean message management** — the private chat is ONE screen
   message edited in place (menu, rules, links, prompts, status);
   navigation never stacks new messages, and the member's own
-  command/submission messages are deleted. Owner tools in the
-  control group share one edited message; re-sending a card
-  deletes the old card first. Every state change edits or deletes
-  the existing message.
+  command/submission messages are deleted. Notifications to the
+  member (answer, published, closed, rejected, owner message)
+  arrive as separate standalone messages with no buttons — they
+  never overwrite the screen, which is refreshed below them.
+  Owner tools in the control group share one edited message;
+  re-sending a card deletes the old card first.
 - **Questions are answered, not approved** — a member asks in the
   bot's private chat; the card in «اتاق فرمان» offers
   ✍️ جواب بده (write the answer right there; it is sent privately

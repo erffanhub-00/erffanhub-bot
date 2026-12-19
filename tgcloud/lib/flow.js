@@ -2,11 +2,15 @@
 // so the whole logic is testable under plain Node with fakes.
 // Handlers only wire the real sdk.
 //
-// Message discipline (v3.1.0, Erfan's core complaint was clutter):
+// Message discipline (v3.1.1, Erfan's core complaint was clutter):
 //   private -> ONE screen message per user, edited in place for
 //              menu/rules/links/prompts/status. Navigation never
 //              sends a new message; the user's own command and
 //              submission messages are deleted where allowed.
+//              Member NOTIFICATIONS (answer, published, closed,
+//              rejected, owner message) are separate standalone
+//              messages — never edits of the screen; the screen
+//              is then refreshed below them (old one deleted).
 //   control -> one compact card per pending item; owner tools
 //              share ONE message edited in place; the owner's
 //              command messages are deleted; re-sending a card
@@ -115,13 +119,21 @@ export function createFlow({ api, store, cfg }) {
 
   const showHome = (userId) => showScreen(userId, startText(), mainKeyboard());
 
-  // Member notifications land on the same screen, never as a stack.
+  // Member notifications are SEPARATE standalone messages (no menu
+  // buttons) — they never overwrite the screen. The home screen is
+  // then refreshed below the notification: old screen deleted, new
+  // one sent, stored id updated, so nothing stacks or duplicates.
   async function notifyMember(userId, text) {
     try {
-      await showScreen(userId, text, mainKeyboard());
+      await send(userId, text);
     } catch {
-      // Member blocked the bot; nothing to do.
+      return; // Member blocked the bot; nothing to do.
     }
+    const key = `screen:${userId}`;
+    const existing = Number(await store.getSetting(key)) || null;
+    if (existing) await deleteBestEffort(userId, existing);
+    const sent = await send(userId, startText(), { reply_markup: mainKeyboard() });
+    if (sent?.message_id) await store.setSetting(key, String(sent.message_id));
   }
 
   // --- One control tool message, edited in place ---

@@ -206,7 +206,7 @@ test('submission flow: intake -> control card -> approve -> channel + archive, c
   assert.equal(records[0].reply_markup, undefined); // archive: no buttons
   // Inbox-zero: control card deleted; member notified.
   assert.ok(w.deleted.some((d) => d.chat_id === cfg.controlId && d.message_id === cards[0].message_id));
-  assert.ok(w.to(member.id).some((m) => m.text.includes('منتشر شد')));
+  assertSeparateNotification(w, 'منتشر شد');
 
   // Deciding twice is refused.
   await w.flow.handleCallback(callback(owner, cfg.controlId, `bpub:${sub.id}`, cards[0].message_id));
@@ -220,7 +220,7 @@ test('reject flow: archive line, member notified, nothing on channel', async () 
   assert.equal(sub.status, 'rejected');
   assert.equal(w.to(cfg.channelId).length, 0);
   assert.ok(w.to(cfg.archiveId)[0].text.includes('رد شد'));
-  assert.ok(w.to(member.id).some((m) => m.text.includes('منتشر نشد')));
+  assertSeparateNotification(w, 'منتشر نشد');
 });
 
 test('only the owner in the control group can decide', async () => {
@@ -365,6 +365,22 @@ test('private menu shows the five shelves and buttons', async () => {
   assert.deepEqual(callbacks, ['sub:build', 'sub:question', 'nav:rules', 'nav:links']);
 });
 
+// v3.1.1: notifications are separate standalone messages; the home
+// screen is refreshed below them (old screen deleted, no duplicates).
+function assertSeparateNotification(w, needle) {
+  const msgs = w.to(member.id);
+  const note = msgs.find((m) => m.text.includes(needle));
+  assert.ok(note, `notification containing ${needle}`);
+  assert.equal(note.reply_markup, undefined); // no menu buttons
+  assert.ok(!w.edited.some((e) => e.message_id === note.message_id));
+  const home = msgs[msgs.length - 1];
+  assert.notEqual(home.message_id, note.message_id);
+  assert.ok(home.reply_markup.inline_keyboard.flat().length > 0); // menu intact
+  assert.ok(!home.text.includes(needle));
+  assert.ok(w.deleted.some((d) => d.chat_id === member.id && d.message_id === msgs[0].message_id));
+  return note;
+}
+
 async function submitQuestion(w, from = member, text = 'چطور روی اومارچی کیبورد فارسی را فعال کنم؟') {
   await w.flow.handleMessage(privateMsg(from, '/question'));
   await w.flow.handleMessage(privateMsg(from, text));
@@ -387,10 +403,10 @@ test('question flow: owner answers privately, Q&A archived, card deleted', async
   await w.flow.handleMessage(controlMsg(owner, 'در فایل input.lua مقدار kb_layout را us,ir بگذار.'));
   assert.equal(sub.status, 'answered');
   assert.ok(sub.answer_text.includes('kb_layout'));
-  // Asker got the answer quoting the question, on their one screen.
-  const screen = w.to(member.id)[0];
-  assert.ok(screen.text.includes('جواب سؤالت رسید'));
-  assert.ok(screen.text.includes('kb_layout'));
+  // Asker got the answer quoting the question, as a SEPARATE
+  // message; the main screen was not overwritten by it.
+  const note = assertSeparateNotification(w, 'جواب سؤالت رسید');
+  assert.ok(note.text.includes('kb_layout'));
   // Archive has one compact Q&A record, no buttons; card deleted;
   // owner's answer message deleted from control.
   const records = w.to(cfg.archiveId);
@@ -412,7 +428,7 @@ test('question flow: publish to discussion group with #کمک, asker notified wi
   assert.ok(posts[0].text.includes('#کمک'));
   assert.ok(posts[0].text.includes('@sara'));
   assert.equal(w.to(cfg.channelId).length, 0); // questions never go to channel
-  assert.ok(w.to(member.id)[0].text.includes(`t.me/erffanhub/${posts[0].message_id}`));
+  assertSeparateNotification(w, `t.me/erffanhub/${posts[0].message_id}`);
   assert.ok(w.to(cfg.archiveId)[0].text.includes('بحث و کمک منتشر شد'));
   assert.ok(w.deleted.some((d) => d.chat_id === cfg.controlId && d.message_id === card.message_id));
 });
@@ -423,7 +439,7 @@ test('question flow: close notifies asker, archives one line, card deleted', asy
   const card = w.to(cfg.controlId)[0];
   await w.flow.handleCallback(callback(owner, cfg.controlId, `qclose:${sub.id}`, card.message_id));
   assert.equal(sub.status, 'closed');
-  assert.ok(w.to(member.id)[0].text.includes('بسته شد'));
+  assertSeparateNotification(w, 'بسته شد');
   assert.ok(w.to(cfg.archiveId)[0].text.includes('سؤال بسته شد'));
   assert.ok(w.deleted.some((d) => d.chat_id === cfg.controlId && d.message_id === card.message_id));
 });
@@ -452,7 +468,7 @@ test('build flow: message maker, card returns to pending, then publish still wor
   await w.flow.handleCallback(callback(owner, cfg.controlId, `bmsg:${sub.id}`, card.message_id));
   await w.flow.handleMessage(controlMsg(owner, 'لینک دمو را هم اضافه کن تا منتشر کنم.'));
   assert.equal(sub.status, 'pending'); // not resolved by messaging
-  assert.ok(w.to(member.id)[0].text.includes('پیام عرفان'));
+  assertSeparateNotification(w, 'پیام عرفان');
   assert.ok(card.text.includes('ساخته جدید')); // card restored
   await w.flow.handleCallback(callback(owner, cfg.controlId, `bpub:${sub.id}`, card.message_id));
   assert.equal(sub.status, 'published');
