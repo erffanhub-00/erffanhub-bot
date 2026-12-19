@@ -14,6 +14,10 @@ import {
   startText,
   channelPostText,
   archiveOutcomeText,
+  mediaOf,
+  unsupportedMediaKind,
+  splitText,
+  dashboardText,
   parseSettings,
   parseBannedWords,
   DEFAULT_BANNED_WORDS,
@@ -170,4 +174,62 @@ test('settings default ON, banned words fall back to defaults', () => {
   assert.deepEqual(parseBannedWords(null), DEFAULT_BANNED_WORDS);
   assert.deepEqual(parseBannedWords('["الف","ب"]'), ['الف', 'ب']);
   assert.deepEqual(parseBannedWords('[]'), []);
+});
+
+test('media detection: photo/document/video accepted, sticker/voice unsupported', () => {
+  assert.deepEqual(mediaOf({ photo: [{ file_id: 'a', file_size: 1 }, { file_id: 'b', file_size: 9 }] }), {
+    type: 'photo',
+    file_id: 'b',
+  });
+  assert.deepEqual(mediaOf({ document: { file_id: 'd' } }), { type: 'document', file_id: 'd' });
+  assert.deepEqual(mediaOf({ video: { file_id: 'v' } }), { type: 'video', file_id: 'v' });
+  assert.equal(mediaOf({ text: 'سلام' }), null);
+  assert.equal(unsupportedMediaKind({ sticker: {} }), 'sticker');
+  assert.equal(unsupportedMediaKind({ voice: {} }), 'voice');
+  assert.equal(unsupportedMediaKind({ text: 'سلام' }), null);
+});
+
+test('splitText: Telegram-sized chunks, nothing lost', () => {
+  const body = Array.from({ length: 300 }, (_, i) => `خط شماره ${i} با متن کافی`).join('\n');
+  const chunks = splitText(body, 4096);
+  assert.ok(chunks.length > 1);
+  assert.ok(chunks.every((c) => c.length <= 4096));
+  assert.equal(chunks.join('\n').replace(/\s+/g, ' '), body.replace(/\s+/g, ' '));
+  assert.deepEqual(splitText('کوتاه', 4096), ['کوتاه']);
+  assert.deepEqual(splitText('', 4096), []);
+  const hard = splitText('x'.repeat(9000), 4096);
+  assert.equal(hard.join('').length, 9000);
+});
+
+test('long submissions accepted up to a full Telegram message', () => {
+  assert.equal(validateSubmission('question', 'الف '.repeat(1000)).ok, true);
+  assert.equal(validateSubmission('question', 'x'.repeat(4097)).ok, false);
+});
+
+test('dashboard text: pending counts, today counts, toggles', () => {
+  const text = dashboardText({
+    pendingQuestions: 2,
+    pendingBuilds: 1,
+    spamToday: 3,
+    reportsToday: 1,
+    settings: { cleaner: true, antispam: false },
+  });
+  assert.ok(text.includes('سؤال در انتظار: 2'));
+  assert.ok(text.includes('ساخته در انتظار: 1'));
+  assert.ok(text.includes('اسپم ۲۴ ساعت گذشته: 3'));
+  assert.ok(text.includes('ضداسپم: خاموش'));
+});
+
+test('archive record preserves full text, author, date, answer and link', () => {
+  const long = 'متن کامل سؤال ' + 'ب'.repeat(2000);
+  const record = archiveOutcomeText(
+    { kind: 'question', text: long, username: 'someone', created_at: Date.now(), media_type: 'photo' },
+    'answered',
+    { answer: 'جواب کامل ' + 'ج'.repeat(1500) },
+  );
+  assert.ok(record.includes(long));
+  assert.ok(record.includes('ج'.repeat(1500)));
+  assert.ok(record.includes('@someone'));
+  assert.ok(record.includes('تاریخ ارسال'));
+  assert.ok(record.includes('همراه: عکس'));
 });

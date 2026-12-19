@@ -40,9 +40,13 @@ export const users = table('users', {
 // 'published' (build to channel / question to discussion group),
 // 'answered' (owner answered the question privately), 'rejected'
 // (build) or 'closed' (question). The control card is deleted on
-// resolution; the archive keeps one compact record.
+// resolution; the archive keeps the full record (text + media).
 // Migration note (v3.1.0): `answer_text` is new — `tgcloud migrate`
 // adds the column; old 'approved' rows simply stay as history.
+// Migration note (v3.2.0): `media_type` + `media_file_id` are new
+// (nullable) — submissions may carry a photo, document or video.
+// `photo_file_id` stays for legacy rows and is still filled for
+// photos.
 export const submissions = table('submissions', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   // 'build' | 'question'
@@ -52,6 +56,9 @@ export const submissions = table('submissions', {
   display_name: text('display_name'),
   text: text('text'),
   photo_file_id: text('photo_file_id'),
+  // 'photo' | 'document' | 'video' | null (text only)
+  media_type: text('media_type'),
+  media_file_id: text('media_file_id'),
   status: text('status').notNull().default('pending'),
   control_message_id: integer('control_message_id'),
   channel_message_id: integer('channel_message_id'),

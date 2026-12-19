@@ -142,6 +142,10 @@ export async function countReports() {
   return rows.length;
 }
 
+export async function listReports() {
+  return db.select().from(reports).all();
+}
+
 // --- Events (spam / idea counters) ---
 
 export async function insertEvent(event) {

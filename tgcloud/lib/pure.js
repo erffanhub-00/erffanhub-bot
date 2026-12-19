@@ -32,7 +32,11 @@ export const SUBMISSION_KINDS = {
 
 export const LIMITS = {
   minText: 10,
-  maxText: 1500,
+  // A full Telegram text message. Long content is split across
+  // messages where needed — never silently truncated in records.
+  maxText: 4096,
+  textMessageMax: 4096,
+  captionMax: 1024,
   maxPendingPerUser: 1,
   maxPerDay: 3,
   newMemberLinkBlockMs: 24 * 60 * 60 * 1000,
@@ -154,6 +158,80 @@ export function messageText(message) {
   return String(message?.text || message?.caption || '').trim();
 }
 
+// Accepted submission/reply media: photo, document (file), video.
+// Returns { type, file_id } or null for plain text.
+export function mediaOf(message) {
+  if (!message) return null;
+  const photo = photoFileId(message);
+  if (photo) return { type: 'photo', file_id: photo };
+  if (message.document?.file_id) return { type: 'document', file_id: message.document.file_id };
+  if (message.video?.file_id) return { type: 'video', file_id: message.video.file_id };
+  return null;
+}
+
+const UNSUPPORTED_MEDIA_FIELDS = [
+  'sticker',
+  'voice',
+  'audio',
+  'animation',
+  'video_note',
+  'contact',
+  'location',
+  'venue',
+  'poll',
+  'dice',
+  'game',
+];
+
+export function unsupportedMediaKind(message) {
+  if (!message) return null;
+  for (const field of UNSUPPORTED_MEDIA_FIELDS) {
+    if (message[field] !== undefined && message[field] !== null) return field;
+  }
+  return null;
+}
+
+export const MEDIA_LABEL_FA = { photo: 'عکس', document: 'فایل', video: 'ویدیو' };
+
+// Split long text into Telegram-sized chunks, preferring line and
+// word boundaries. Nothing is dropped: joining the chunks with the
+// boundary whitespace removed at each cut reproduces the content.
+export function splitText(text, max = LIMITS.textMessageMax) {
+  const body = String(text ?? '');
+  if (body.length <= max) return body ? [body] : [];
+  const chunks = [];
+  let rest = body;
+  while (rest.length > max) {
+    let cut = rest.lastIndexOf('\n', max);
+    if (cut < max * 0.5) cut = rest.lastIndexOf(' ', max);
+    if (cut < max * 0.5) cut = max;
+    chunks.push(rest.slice(0, cut).trimEnd());
+    rest = rest.slice(cut).trimStart();
+  }
+  if (rest) chunks.push(rest);
+  return chunks;
+}
+
+// Archive sections. Each becomes a forum topic in «آرشیو» when
+// topics are available; otherwise the record lands in General with
+// the section hashtag header (see flow.js archiveRecord).
+export const ARCHIVE_SECTIONS = {
+  builds: { name: '🚀 ساخته‌ها', tag: '#ساخته‌ها' },
+  questions: { name: '🆘 سؤال‌ها', tag: '#سؤال‌ها' },
+  reports: { name: '🛡 گزارش‌ها', tag: '#گزارش‌ها' },
+  stats: { name: '📊 آمار', tag: '#آمار' },
+};
+
+export function formatDateFa(ts) {
+  const at = Number(ts);
+  if (!at) return '';
+  try {
+    return new Date(at).toLocaleString('fa-IR', { timeZone: 'Asia/Tehran' });
+  } catch {
+    return new Date(at).toISOString();
+  }
+}
+
 export function findBannedWord(text, bannedWords) {
   const hay = String(text ?? '').toLowerCase();
   if (!hay) return null;
@@ -224,7 +302,11 @@ export function validateSubmission(kind, text) {
     };
   }
   if (body.length > LIMITS.maxText) {
-    return { ok: false, retry: true, error: `متن خیلی بلند است؛ حداکثر ${LIMITS.maxText} حرف.` };
+    return {
+      ok: false,
+      retry: true,
+      error: `متن خیلی بلند است؛ حداکثر ${LIMITS.maxText} حرف در یک پیام جا می‌شود.`,
+    };
   }
   return { ok: true, text: body };
 }
@@ -268,8 +350,21 @@ export function startText() {
     shelves,
     '',
     'ساخته‌ت را بفرست تا در کانال منتشر شود، یا سؤالت را بپرس تا جواب بگیری.',
+    'دکمه‌های پایین صفحه همیشه هستند؛ از همان‌ها شروع کن 👇',
     '',
     'Learn · Build · Share',
+  ].join('\n');
+}
+
+// Short menu shown when returning from a section — the full
+// welcome is sent once on /start and never resent automatically.
+export function shortMenuText() {
+  return [
+    'منوی اصلی 🏠',
+    '',
+    'از دکمه‌های پایین صفحه انتخاب کن:',
+    '🚀 فرستادن ساخته · 🆘 پرسیدن سؤال',
+    '📚 قوانین · 🔗 لینک‌ها',
   ].join('\n');
 }
 
@@ -310,12 +405,13 @@ export function linksText(cfg) {
 }
 
 export function submitPromptText(kind) {
+  const media = 'متن، عکس، فایل یا ویدیو قبول است؛ توضیح را روی همان عکس/فایل بنویس، یا اول رسانه را بفرست و بعد توضیحش را.';
   if (kind === 'build') {
     return [
       'ساخته‌ت را بفرست 🚀',
       '',
-      'یک متن کوتاه بنویس: چه ساخته‌ای، به چه دردی می‌خورد، لینکش کجاست.',
-      'عکس هم می‌توانی همراه متن بفرستی.',
+      'بنویس: چه ساخته‌ای، به چه دردی می‌خورد، لینکش کجاست.',
+      media,
       'بعد از تأیید، با اسم خودت در کانال منتشر می‌شود.',
       '',
       'برای لغو بنویس /cancel',
@@ -325,32 +421,54 @@ export function submitPromptText(kind) {
     'سؤالت را بفرست 🆘',
     '',
     'کامل بنویس: چه می‌خواستی، چه شد، چه خطایی گرفتی.',
+    media,
     'عرفان یا خودش همین‌جا جوابت را می‌دهد، یا سؤالت را در گروه بحث و کمک می‌گذارد تا اعضا جواب بدهند.',
     '',
     'برای لغو بنویس /cancel',
   ].join('\n');
 }
 
+export function mediaReceivedText(mediaType) {
+  const label = MEDIA_LABEL_FA[mediaType] || 'رسانه';
+  return [
+    `${label} رسید ✅`,
+    '',
+    'حالا توضیحش را در پیام بعدی بنویس تا با هم ثبت شوند.',
+    'برای لغو بنویس /cancel',
+  ].join('\n');
+}
+
+export function unsupportedMediaText() {
+  return [
+    'این نوع پیام قبول نیست 🙏',
+    '',
+    'فقط این‌ها را می‌توانی بفرستی: متن، عکس، فایل یا ویدیو.',
+    'دوباره با یکی از همین‌ها بفرست؛ هنوز در حال ارسال هستی.',
+    'برای لغو بنویس /cancel',
+  ].join('\n');
+}
+
+// Full text, never truncated — flow.js splits it across messages
+// or into caption + continuation when Telegram limits require.
 export function controlSubmissionText(sub) {
   const kind = SUBMISSION_KINDS[sub.kind] || SUBMISSION_KINDS.build;
-  return truncate(
-    [
-      `${kind.emoji} ${kind.label} جدید — منتظر تصمیم تو`,
-      '',
-      sub.text,
-      '',
-      `از: ${authorCredit(sub)}`,
-    ].join('\n'),
-    1000,
-  );
+  const media = sub.media_type || (sub.photo_file_id ? 'photo' : null);
+  const lines = [
+    `${kind.emoji} ${kind.label} جدید #${sub.id} — منتظر تصمیم تو`,
+    '',
+    sub.text,
+    '',
+    `از: ${authorCredit(sub)}`,
+  ];
+  if (media) lines.push(`همراه: ${MEDIA_LABEL_FA[media] || media}`);
+  if (sub.created_at) lines.push(`تاریخ: ${formatDateFa(sub.created_at)}`);
+  return lines.join('\n');
 }
 
 export function channelPostText(sub) {
   const kind = SUBMISSION_KINDS[sub.kind] || SUBMISSION_KINDS.build;
-  const head = '🚀 ساخته یکی از اعضا';
-  return truncate(
-    [head, '', sub.text, '', `از: ${authorCredit(sub)}`, '', kind.tag].join('\n'),
-    1000,
+  return ['🚀 ساخته یکی از اعضا', '', sub.text, '', `از: ${authorCredit(sub)}`, '', kind.tag].join(
+    '\n',
   );
 }
 
@@ -364,24 +482,43 @@ export function archiveSpamText({ user, reason, text }) {
   return [
     `🧹 اسپم حذف شد — ${SPAM_REASON_FA[reason] || reason}`,
     `از: ${authorCredit(user)}`,
-    truncate(text, 300),
-  ]
-    .filter(Boolean)
-    .join('\n');
+    `تاریخ: ${formatDateFa(Date.now())}`,
+    '',
+    text || '(بدون متن)',
+  ].join('\n');
 }
 
+// Compact control card for a report; the full reported text is
+// preserved in the archive record after the decision.
 export function controlReportText(report) {
-  return truncate(
-    [
-      '🚨 گزارش عضو — منتظر تصمیم تو',
-      '',
-      report.text || '(پیام بدون متن)',
-      '',
-      `فرستنده پیام: ${authorCredit({ username: report.target_username, display_name: report.target_name })}`,
-      `گزارش از: ${authorCredit({ username: report.reporter_username, display_name: report.reporter_name })}`,
-    ].join('\n'),
-    1000,
-  );
+  const target = authorCredit({
+    username: report.target_username,
+    display_name: report.target_name,
+  });
+  const reporter = authorCredit({
+    username: report.reporter_username,
+    display_name: report.reporter_name,
+  });
+  return `🚨 گزارش #${report.id} از ${reporter} درباره ${target}: ${truncate(report.text || '(پیام بدون متن)', 200)}`;
+}
+
+export function archiveReportText(report, action) {
+  const target = authorCredit({
+    username: report.target_username,
+    display_name: report.target_name,
+  });
+  const reporter = authorCredit({
+    username: report.reporter_username,
+    display_name: report.reporter_name,
+  });
+  return [
+    action === 'deleted' ? '🗑️ پیام گزارش‌شده حذف و فرستنده بن شد' : '✔️ گزارش بررسی شد و مشکلی نداشت',
+    `فرستنده پیام: ${target}`,
+    `گزارش از: ${reporter}`,
+    `تاریخ: ${formatDateFa(report.created_at)}`,
+    '',
+    report.text || '(پیام بدون متن)',
+  ].join('\n');
 }
 
 export function controlRepeatOffenderText(user, count) {
@@ -394,7 +531,7 @@ export function controlRepeatOffenderText(user, count) {
 }
 
 export function ideaText(text) {
-  return ['💡 ایده', '', truncate(String(text || '').trim(), 1200), '', '#ایده'].join('\n');
+  return ['💡 ایده', '', String(text || '').trim(), '', '#ایده'].join('\n');
 }
 
 export function settingsText(settings, bannedWords) {
@@ -430,6 +567,23 @@ export function statsText(stats) {
   return lines.join('\n');
 }
 
+// The one dashboard message in «اتاق فرمان», edited in place.
+export function dashboardText({ pendingQuestions, pendingBuilds, spamToday, reportsToday, settings }) {
+  const on = (v) => (v ? 'روشن ✅' : 'خاموش ⛔');
+  return [
+    'اتاق فرمان 🎛️',
+    '',
+    `🆘 سؤال در انتظار: ${pendingQuestions}`,
+    `🚀 ساخته در انتظار: ${pendingBuilds}`,
+    `🧹 اسپم ۲۴ ساعت گذشته: ${spamToday}`,
+    `🚨 گزارش ۲۴ ساعت گذشته: ${reportsToday}`,
+    '',
+    `تمیزکننده: ${on(settings.cleaner)} · ضداسپم: ${on(settings.antispam)}`,
+    '',
+    'کارت هر مورد زیر همین پیام می‌آید؛ بعد از تصمیم حذف می‌شود.',
+  ].join('\n');
+}
+
 export function pendingText(rows) {
   if (!rows.length) return 'صف بررسی خالی است ✅\nاتاق فرمان تمیز است؛ کاری برای انجام نیست.';
   const lines = ['در صف بررسی ⏳', ''];
@@ -444,24 +598,19 @@ export function pendingText(rows) {
 
 export function waitingReplyText(sub, mode) {
   const kind = SUBMISSION_KINDS[sub.kind] || SUBMISSION_KINDS.build;
-  return truncate(
-    [
-      mode === 'answer' ? '✍️ جوابت را همین‌جا بنویس' : '✍️ پیامت به سازنده را همین‌جا بنویس',
-      '',
-      `${kind.emoji} ${kind.label} از ${authorCredit(sub)}:`,
-      sub.text,
-      '',
-      'پیام بعدی‌ات در اتاق فرمان گرفته و خصوصی برایش فرستاده می‌شود.',
-      'برای لغو: دکمه زیر یا /cancel',
-    ].join('\n'),
-    1000,
-  );
+  return [
+    mode === 'answer' ? '✍️ جوابت را همین‌جا بفرست' : '✍️ پیامت به سازنده را همین‌جا بفرست',
+    '',
+    `${kind.emoji} ${kind.label} از ${authorCredit(sub)}: ${truncate(sub.text, 300)}`,
+    '',
+    'پیام بعدی‌ات (متن، عکس، فایل یا ویدیو) خصوصی برایش فرستاده می‌شود.',
+    'برای لغو: دکمه زیر یا /cancel',
+  ].join('\n');
 }
 
 export function groupQuestionText(sub) {
-  return truncate(
-    ['🆘 سؤال یکی از اعضا', '', sub.text, '', `از: ${authorCredit(sub)}`, '', '#کمک'].join('\n'),
-    1000,
+  return ['🆘 سؤال یکی از اعضا', '', sub.text, '', `از: ${authorCredit(sub)}`, '', '#کمک'].join(
+    '\n',
   );
 }
 
@@ -471,43 +620,49 @@ export function groupPostLink(cfg, messageId) {
   return base ? `${base}/${messageId}` : null;
 }
 
-// One compact archive record per resolved item. No buttons, ever.
+// Archive record per resolved item: EVERYTHING preserved — full
+// text, author, date, outcome, answer, link. The media itself is
+// resent by flow.js alongside this text. No buttons, ever.
 export function archiveOutcomeText(sub, outcome, extra = {}) {
-  const kind = SUBMISSION_KINDS[sub.kind] || SUBMISSION_KINDS.build;
   const who = authorCredit(sub);
-  if (outcome === 'published' && sub.kind === 'build') {
-    const lines = [`✅ ساخته منتشر شد #ساخته_من — از: ${who}`, truncate(sub.text, 500)];
-    if (extra.link) lines.push('پست کانال:', extra.link.replace('https://', ''));
-    return lines.join('\n');
-  }
-  if (outcome === 'published') {
-    const lines = [`📣 سؤال در بحث و کمک منتشر شد #کمک — از: ${who}`, truncate(sub.text, 500)];
-    if (extra.link) lines.push('پست گروه:', extra.link.replace('https://', ''));
-    return lines.join('\n');
-  }
+  const media = sub.media_type || (sub.photo_file_id ? 'photo' : null);
+  const head = {
+    publishedBuild: '✅ ساخته منتشر شد #ساخته_من',
+    publishedQuestion: '📣 سؤال در بحث و کمک منتشر شد #کمک',
+    answered: '💬 سؤال جواب داده شد',
+    closed: '❌ سؤال بسته شد',
+    rejected: '❌ ساخته رد شد',
+  };
+  const title =
+    outcome === 'published'
+      ? sub.kind === 'build'
+        ? head.publishedBuild
+        : head.publishedQuestion
+      : head[outcome] || head.rejected;
+  const lines = [title, `از: ${who}`];
+  if (sub.created_at) lines.push(`تاریخ ارسال: ${formatDateFa(sub.created_at)}`);
+  lines.push(`تاریخ تصمیم: ${formatDateFa(Date.now())}`);
+  if (media) lines.push(`همراه: ${MEDIA_LABEL_FA[media] || media}`);
+  lines.push('', sub.text);
   if (outcome === 'answered') {
-    return [
-      `💬 سؤال جواب داده شد — از: ${who}`,
-      `س: ${truncate(sub.text, 400)}`,
-      `ج: ${truncate(extra.answer || '', 600)}`,
-    ].join('\n');
+    lines.push('', 'جواب عرفان:', extra.answer || '(جواب رسانه‌ای، بدون متن)');
   }
-  if (outcome === 'closed') return `❌ سؤال بسته شد — از: ${who}\n${truncate(sub.text, 300)}`;
-  return `❌ ساخته رد شد — از: ${who}\n${truncate(sub.text, 300)}`;
+  if (extra.link) {
+    lines.push('', sub.kind === 'build' ? 'پست کانال:' : 'پست گروه:', extra.link.replace('https://', ''));
+  }
+  return lines.join('\n');
 }
 
 export function answerDeliveryText(sub, answer) {
-  return truncate(
-    ['💬 جواب سؤالت رسید', '', `سؤالت: ${sub.text}`, '', `جواب عرفان: ${answer}`].join('\n'),
-    3500,
-  );
+  const lines = ['💬 جواب سؤالت رسید', '', `سؤالت: ${sub.text}`];
+  if (answer) lines.push('', `جواب عرفان: ${answer}`);
+  return lines.join('\n');
 }
 
 export function makerMessageText(sub, text) {
-  return truncate(
-    ['✍️ پیام عرفان درباره ساخته‌ت', '', `ساخته‌ت: ${truncate(sub.text, 400)}`, '', text].join('\n'),
-    3500,
-  );
+  const lines = ['✍️ پیام عرفان درباره ساخته‌ت', '', `ساخته‌ت: ${truncate(sub.text, 400)}`];
+  if (text) lines.push('', text);
+  return lines.join('\n');
 }
 
 export function parseSettings(raw) {
