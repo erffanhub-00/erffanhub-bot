@@ -1,4 +1,4 @@
-# AGENTS.md — Erffan Hub Start-Only Bot (v5.2.0)
+# AGENTS.md — Erffan Hub Start-Only Bot (v5.2.1)
 
 ## What this is
 
