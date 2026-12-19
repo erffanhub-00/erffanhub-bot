@@ -13,5 +13,5 @@
     "test": "node --test \"test/*.test.js\""
   },
   "type": "module",
-  "version": "5.0.1"
+  "version": "5.1.0"
 }

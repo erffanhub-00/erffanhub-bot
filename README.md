@@ -1,35 +1,80 @@
-# erffanhub-bot
+# Erffan Hub Bot
 
-Start-only Telegram bot for [Erffan Hub](https://t.me/erffan_hub),
-running on Telegram Serverless.
+[فارسی](README_fa.md)
 
-It does one thing: in private chat, `/start` (or any message)
-shows one welcome message with buttons to the channel Direct
-Messages, the channel, the discussion group and the site.
-Questions and builds go to the channel Direct Messages — the bot
-is only a signpost. It ignores groups and channels completely
-and needs no admin rights anywhere.
+The Telegram bot of [Erffan Hub](https://t.me/erffan_hub), running on
+Telegram Serverless. It does exactly one thing, and does it cleanly.
+
+## What it does
+
+Send `/start` — or anything else — in a private chat and the bot
+answers with one welcome message and four buttons:
+
+- 💬 **پیام به عرفان** — opens the channel's Direct Messages, where
+  questions and builds actually go
+- 📣 **کانال** — the Erffan Hub channel
+- 👥 **بحث و کمک** — the discussion group
+- 🌐 **سایت** — my site
+
+That is all. No menus to get lost in, no forms, no database of
+people. The welcome is a single live message: send something again
+and the same message is refreshed in place instead of stacking a new
+one under it, and your own message is removed so the chat stays
+tidy. Messages in the group or channel are ignored completely — the
+bot never posts there and needs no admin rights anywhere.
+
+## How it works
+
+- `tgcloud/handlers/` — thin wiring from the platform `sdk` into
+  the bot logic.
+- `tgcloud/lib/flow.js` — all the logic, dependency-injected and
+  tested with fakes.
+- `tgcloud/lib/pure.js` — welcome text and link resolution.
+- `tgcloud/lib/keyboards.js` — the welcome buttons.
+- `tgcloud/lib/store.js` + `tgcloud/schema.js` — one small
+  `settings` table that remembers each user's live welcome message
+  id. Nothing else is stored.
+- `test/` — tests for the flow and the pure helpers.
+
+## Config
+
+Only three links are read from `tgcloud/lib/config.js`, and all of
+them are optional — empty or missing means the Erffan Hub defaults:
+
+- `CHANNEL_URL` — channel link; the 💬 button is derived from it
+  (`?direct`).
+- `GROUP_URL` — discussion group link.
+- `SITE_URL` — site link; set it to `''` to hide the 🌐 button.
 
 ## Deploy
 
-1. Enable **Direct Messages** on the channel.
-2. `git pull`
-3. `npx tgcloud push --force`
-4. One-time cleanup: `npx tgcloud migrate` and confirm each
-   warning drop of the deprecated legacy tables; only the
-   `settings` table remains.
+1. Enable **Direct Messages** on the channel, so the 💬 button
+   works. Nothing else: no admin rights, no BotFather changes.
+2. Deploy:
 
-Optional links live in `tgcloud/lib/config.js`
-(`CHANNEL_URL`, `GROUP_URL`, `SITE_URL`); empty means defaults.
+   ```powershell
+   git pull
+   npx tgcloud push --force
+   ```
 
-## Test
+   No migration is needed; the database is just the `settings`
+   table.
+3. `/start` the bot: one welcome with buttons. Send another
+   message: the same welcome, refreshed — no stack.
+
+## Development
 
 ```sh
 npm test
 npm run check
 ```
 
+## License
+
+[MIT](LICENSE)
+
 ## Me
 
 - GitHub: https://github.com/erffanhub-00
 - Telegram: https://t.me/erffan_hub
+- Site: https://website-erffan.erffanhub.workers.dev
