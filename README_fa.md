@@ -13,8 +13,10 @@ Serverless؛ فقط پیام استارت.
 
 ۱. **Direct Messages** کانال را روشن کن.
 ۲. `git pull`
-۳. `npx tgcloud push --force` (migrate لازم نیست؛ جدول‌های
-قدیمی در دیتابیس می‌مانند و استفاده نمی‌شوند).
+۳. `npx tgcloud push --force`
+۴. پاک‌سازی یک‌باره: `npx tgcloud migrate` را اجرا کن و حذف
+هر جدول قدیمی را که با هشدار می‌پرسد تأیید کن؛ فقط جدول
+`settings` می‌ماند.
 
 لینک‌های اختیاری در `tgcloud/lib/config.js` هستند
 (`CHANNEL_URL`، `GROUP_URL`، `SITE_URL`)؛ خالی یعنی پیش‌فرض.

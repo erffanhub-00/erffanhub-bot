@@ -14,8 +14,10 @@ and needs no admin rights anywhere.
 
 1. Enable **Direct Messages** on the channel.
 2. `git pull`
-3. `npx tgcloud push --force` (no migrate needed; old tables
-   from removed features stay in the database, unused).
+3. `npx tgcloud push --force`
+4. One-time cleanup: `npx tgcloud migrate` and confirm each
+   warning drop of the deprecated legacy tables; only the
+   `settings` table remains.
 
 Optional links live in `tgcloud/lib/config.js`
 (`CHANNEL_URL`, `GROUP_URL`, `SITE_URL`); empty means defaults.

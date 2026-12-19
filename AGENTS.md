@@ -1,8 +1,8 @@
-# AGENTS.md — Erffan Hub Start-Only Bot (v5.0.0)
+# AGENTS.md — Erffan Hub Start-Only Bot (v5.0.1)
 
 ## What this is
 
-@erffanhubbot on Telegram Serverless. **Start-only (v5.0.0,
+@erffanhubbot on Telegram Serverless. **Start-only (v5.0.1,
 Erfan's decision 2026-12-19): «فقط پیام استارت بماند، بقیه حذف
 شود».** The bot does ONE thing: in private chat, `/start`,
 `/help`, or any message → ONE welcome message (edited/replaced
@@ -32,10 +32,12 @@ posts to the channel or group.
 - `tgcloud/lib/pure.js` — URL config resolution, DM URL,
   welcome text.
 - `tgcloud/lib/keyboards.js` — the welcome URL buttons.
-- `tgcloud/lib/store.js` + `tgcloud/schema.js` — settings table
-  only; it remembers each user's live welcome message id.
-  Tables from removed features stay in the live DB, undeclared
-  and harmless. No migrate required.
+- `tgcloud/lib/store.js` + `tgcloud/schema.js` — settings is
+  the only live table; it remembers each user's live welcome
+  message id. v5.0.1 also declares the 16 leftover tables from
+  removed features as deprecated, purely so migrate can drop
+  them (undeclared tables are never dropped). After the owner
+  confirms the drops, remove those declarations.
 - `tgcloud/lib/config.js` — only `CHANNEL_URL` / `GROUP_URL`
   are read (empty = defaults); `SITE_URL` optional. All other
   keys are legacy, unread, zero-safe.
@@ -51,8 +53,12 @@ posts to the channel or group.
 
 1. Enable **Direct Messages** on the Erffan Hub channel (so 💬
    works). Nothing else: no admin rights, no BotFather changes.
-2. `git pull`, `npx tgcloud push --force` (no migrate).
-3. `/start` the bot: one welcome with buttons; send another
+2. `git pull`, `npx tgcloud push --force`.
+3. One-time cleanup (v5.0.1): `npx tgcloud migrate` and
+   confirm each of the 16 warning drops of deprecated legacy
+   tables; only `settings` remains. A later change then
+   removes the deprecated declarations from `schema.js`.
+4. `/start` the bot: one welcome with buttons; send another
    message: same welcome edited, no stack.
 
 ## Test
