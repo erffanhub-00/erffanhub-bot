@@ -1,338 +1,484 @@
 // Pure helpers with no 'sdk' import, so they can be tested under
-// plain Node.
+// plain Node. All role logic, spam rules and message texts that do
+// not need the database or the Telegram API live here.
+//
+// The five places and their one job each:
+//   channel  — official public output only
+//   group    — «بحث و کمک», members talk and help
+//   private  — member intake + menu (this bot's private chat)
+//   control  — «اتاق فرمان» (old DB group): ACTION ONLY. Every
+//              message there needs the owner's decision; when it is
+//              resolved the bot deletes it (inbox-zero).
+//   archive  — «آرشیو» (old receipts group): RECORD ONLY. Final
+//              results and logs, no buttons, no decisions.
+// Principle: control = present/action, archive = past/record.
 
-// How long a delivered file stays in the chat (seconds) and how
-// long a one-off notice stays (seconds). Telegram Serverless has no
-// timer, so expiry is enforced lazily: every incoming update deletes
-// the rows whose time has come.
-export const FILE_TTL_SEC = 60;
-export const NOTICE_TTL_SEC = 20;
+export const SHELVES = [
+  { emoji: '📚', label: 'آموزش کوتاه، نقشه راه و چیت‌شیت', tag: '#یاد_بگیر' },
+  { emoji: '🛠️', label: 'پروژه قدم‌به‌قدم', tag: '#بساز' },
+  { emoji: '🧰', label: 'ابزار و فایل آماده استفاده', tag: '#ابزار' },
+  { emoji: '🆘', label: 'سؤال و رفع اشکال', tag: '#کمک' },
+  { emoji: '🚀', label: 'نمایش ساخته‌های اعضا', tag: '#ساخته_من' },
+];
 
-// Rows of the expiring_messages table whose delete_at has passed.
-// `rows` carry { delete_at } in epoch milliseconds.
-export function expiredRows(rows, nowMs) {
-  const now = Number(nowMs) || 0;
-  return (Array.isArray(rows) ? rows : []).filter(
-    (r) => Number(r.delete_at) <= now,
-  );
-}
+export const SITE_URL = 'https://website-erffan.erffanhub.workers.dev';
+export const GITHUB_URL = 'https://github.com/erffanhub-00';
+export const GISTS_URL = 'https://gist.github.com/erffanhub-00';
 
-// Unique user ids that downloaded a file (any version), newest
-// download first. `rows` are download rows { file_id, user_id,
-// downloaded_at }.
-export function fileDownloaders(rows, fileId) {
-  const seen = new Set();
-  const out = [];
-  const list = (Array.isArray(rows) ? rows : [])
-    .filter((r) => r.file_id === fileId && r.user_id)
-    .sort((a, b) => (Number(b.downloaded_at) || 0) - (Number(a.downloaded_at) || 0));
-  for (const r of list) {
-    const id = Number(r.user_id);
-    if (!seen.has(id)) {
-      seen.add(id);
-      out.push(id);
-    }
-  }
-  return out;
-}
+export const SUBMISSION_KINDS = {
+  build: { label: 'ساخته', tag: '#ساخته_من', emoji: '🚀' },
+  question: { label: 'سؤال', tag: '#کمک', emoji: '🆘' },
+};
 
-// Pagination over an in-memory list (1-based page numbers in the UI,
-// 0-based in code). Returns the slice for the page plus totals, with
-// the page clamped into range.
-export function paginate(items, page, perPage) {
-  const list = Array.isArray(items) ? items : [];
-  const size = Math.max(1, perPage | 0 || 1);
-  const totalPages = Math.max(1, Math.ceil(list.length / size));
-  const safePage = Math.min(Math.max(0, page | 0 || 0), totalPages - 1);
-  const start = safePage * size;
+export const LIMITS = {
+  minText: 10,
+  maxText: 1500,
+  maxPendingPerUser: 1,
+  maxPerDay: 3,
+  newMemberLinkBlockMs: 24 * 60 * 60 * 1000,
+  floodWindowMs: 10 * 1000,
+  floodMax: 5,
+  repeatWindowMs: 60 * 1000,
+  repeatMax: 3,
+  repeatOffenderCount: 3,
+  repeatOffenderWindowMs: 24 * 60 * 60 * 1000,
+};
+
+export const DEFAULT_BANNED_WORDS = [
+  'کازینو',
+  'شرط‌بندی',
+  'شرط بندی',
+  'casino',
+  'betting',
+  'free money',
+  'درآمد تضمینی',
+];
+
+// Resolve runtime settings from the config module. Every value is
+// optional: a config.js from the old file-library bot (missing newer
+// keys, still carrying CARD_NUMBER / GITHUB_USER / SOCIALS) must keep
+// working — nothing new is ever required.
+export function resolveConfig(raw = {}) {
+  const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
   return {
-    pageItems: list.slice(start, start + size),
-    page: safePage,
-    totalPages,
-    total: list.length,
+    ownerId: num(raw.OWNER_TELEGRAM_ID),
+    channelId: num(raw.CHANNEL_ID),
+    groupId: num(raw.GROUP_ID),
+    controlId: num(raw.DB_GROUP_ID),
+    archiveId: num(raw.RECEIPTS_GROUP_ID),
+    channelUrl: String(raw.CHANNEL_URL || 'https://t.me/erffan_hub'),
+    groupUrl: String(raw.GROUP_URL || 'https://t.me/erffanhub'),
   };
 }
 
-// Format a Toman amount: 12000 -> '۱۲٬۰۰۰ تومان'. 0 -> '۰ تومان'.
-export function formatToman(amount) {
-  const n = Number(amount) || 0;
-  return `${new Intl.NumberFormat('fa-IR').format(n)} تومان`;
+// Which of the five places a chat is.
+export function roleForChat(chatId, chatType, cfg) {
+  const id = Number(chatId);
+  if (cfg.controlId && id === cfg.controlId) return 'control';
+  if (cfg.archiveId && id === cfg.archiveId) return 'archive';
+  if (cfg.groupId && id === cfg.groupId) return 'group';
+  if (cfg.channelId && id === cfg.channelId) return 'channel';
+  if (chatType === 'private') return 'private';
+  return 'other';
 }
 
-// Parse a Toman amount from user text: Persian/Arabic digits, commas,
-// spaces and a «تومان» suffix are tolerated. Returns the integer or
-// null when invalid. allowZero permits 0 (a free price); otherwise
-// the amount must be above 0. Amounts above 1,000,000,000 are
-// rejected.
-export function parseAmount(text, allowZero = false) {
-  const cleaned = normalizeDigits(String(text ?? '')).replace(/[^\d]/g, '');
-  if (!cleaned) return null;
-  const n = Number(cleaned);
-  if (!Number.isFinite(n) || !Number.isInteger(n)) return null;
-  if (n < 0 || n > 1000000000) return null;
-  if (n === 0 && !allowZero) return null;
-  return n;
+export function truncate(text, max) {
+  const s = String(text ?? '');
+  return s.length > max ? s.slice(0, max - 1) + '…' : s;
 }
 
-// A file is premium when it has a price above zero (Toman).
-export function isPremiumFile(file) {
-  return (Number(file?.price) || 0) > 0;
+export function displayName(from) {
+  if (!from) return 'عضو کامیونیتی';
+  const name = [from.first_name, from.last_name].filter(Boolean).join(' ').trim();
+  return name || (from.username ? `@${from.username}` : 'عضو کامیونیتی');
 }
 
-// True when the wallet balance covers the price.
-export function canAfford(balance, price) {
-  return (Number(balance) || 0) >= (Number(price) || 0);
+export function authorCredit(user) {
+  if (user?.username) return `@${String(user.username).replace(/^@/, '')}`;
+  return user?.display_name || displayName(user);
 }
 
-// Search wallet transactions by username, user id, kind, status or
-// file id. Empty query matches nothing; matching is a
-// case-insensitive substring, same as searchUsers/searchFiles.
-export function searchTransactions(rows, query) {
-  const q = String(query ?? '').trim().toLowerCase();
-  if (!q) return [];
-  const list = Array.isArray(rows) ? rows : [];
-  return list.filter((t) => {
-    const hay = [String(t.user_id ?? ''), t.username || '', t.kind || '', t.status || '', t.file_id || '']
-      .join(' ')
-      .toLowerCase();
-    return hay.includes(q);
-  });
-}
+// --- Service messages (the group cleaner) ---
 
-// Search users by name, username or id. `users` rows carry
-// { user_id, username, first_name, last_name }. Empty query matches
-// nothing; matching is a case-insensitive substring.
-export function searchUsers(userRows, query) {
-  const q = String(query ?? '').trim().toLowerCase();
-  if (!q) return [];
-  const list = Array.isArray(userRows) ? userRows : [];
-  return list.filter((u) => {
-    const hay = [
-      String(u.user_id ?? ''),
-      u.username || '',
-      [u.first_name, u.last_name].filter(Boolean).join(' '),
-    ]
-      .join(' ')
-      .toLowerCase();
-    return hay.includes(q);
-  });
-}
+const SERVICE_FIELDS = [
+  'new_chat_members',
+  'left_chat_member',
+  'new_chat_title',
+  'new_chat_photo',
+  'delete_chat_photo',
+  'group_chat_created',
+  'supergroup_chat_created',
+  'channel_chat_created',
+  'pinned_message',
+  'message_auto_delete_timer_changed',
+  'migrate_to_chat_id',
+  'migrate_from_chat_id',
+  'video_chat_started',
+  'video_chat_ended',
+  'video_chat_participants_invited',
+  'video_chat_scheduled',
+  'forum_topic_created',
+  'forum_topic_edited',
+  'forum_topic_closed',
+  'forum_topic_reopened',
+  'general_forum_topic_hidden',
+  'general_forum_topic_unhidden',
+  'giveaway_created',
+  'boost_added',
+  'chat_background_set',
+  'proximity_alert_triggered',
+];
 
-// Human-readable byte size, Persian units.
-export function formatBytes(size) {
-  if (size === null || size === undefined || size === '') return '—';
-  const n = Number(size);
-  if (!Number.isFinite(n) || n < 0) return '—';
-  if (n < 1024) return `${n} بایت`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} کیلوبایت`;
-  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} مگابایت`;
-  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} گیگابایت`;
-}
-
-// Next library id from the current counter value (0 = none yet):
-// 0 -> F001, 7 -> F008. Pads to 3 digits, grows past F999 naturally.
-export function nextFileId(counter) {
-  const n = (Number(counter) || 0) + 1;
-  return 'F' + String(n).padStart(3, '0');
-}
-
-// Convert Persian (۰-۹) and Arabic (٠-٩) digits to ASCII digits.
-export function normalizeDigits(text) {
-  return String(text ?? '')
-    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
-    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)));
-}
-
-// Parse a file id from user text: "F001", "f12", "/get F003" (Persian
-// digits work too: "F۲۵"). File ids are always auto-sequential — the
-// bot never asks for a number. Returns the normalized id or null.
-export function parseFileId(text) {
-  const normalized = normalizeDigits(text);
-  const m = /F(\d{1,6})/i.exec(normalized);
-  if (!m) return null;
-  return 'F' + String(Number(m[1])).padStart(3, '0');
-}
-
-// Split the owner's title/description message: first line is the
-// title, the rest is the description. Returns { title, description }.
-export function parseTitleDescription(text) {
-  const lines = String(text ?? '').split('\n');
-  const title = (lines[0] || '').trim();
-  const description = lines.slice(1).join('\n').trim();
-  return { title, description: description || null };
-}
-
-// Group files by category: [{ name, count }], most files first, then
-// by name. Missing category reads as «سایر».
-export function groupCategories(fileRows) {
-  const counts = {};
-  for (const f of Array.isArray(fileRows) ? fileRows : []) {
-    const name = (f.category || 'سایر').trim() || 'سایر';
-    counts[name] = (counts[name] || 0) + 1;
-  }
-  return Object.entries(counts)
-    .map(([name, count]) => ({ name, count }))
-    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'fa'));
-}
-
-// Category options for the owner's ingest prompt: existing categories
-// (most files first) with «سایر» appended when it is not among them.
-export function categoryOptions(fileRows) {
-  const names = groupCategories(fileRows).map((g) => g.name);
-  if (!names.includes('سایر')) names.push('سایر');
-  return names;
-}
-
-// True when the bot should offer the optional phone share before a
-// download: the user has never shared a phone. The phone is optional
-// — delivery never waits for it.
-export function needsPhonePrompt(userRow) {
-  return !userRow || !userRow.phone;
-}
-
-// Extract the file metadata Telegram already gives us from an incoming
-// message. Returns null when the message carries no file. The result is
-// a part descriptor ready for the file_parts table — the owner is never
-// asked for any of this. Photo takes the largest size (best quality).
-export function extractFileMeta(message) {
+export function serviceKind(message) {
   if (!message || typeof message !== 'object') return null;
-  const date = message.date ? Number(message.date) * 1000 : Date.now();
-  const base = { date, db_message_id: message.message_id ?? null };
-  if (message.document) {
-    const d = message.document;
-    return {
-      ...base,
-      kind: 'document',
-      tg_file_id: d.file_id,
-      tg_unique_id: d.file_unique_id || null,
-      file_name: d.file_name || null,
-      mime: d.mime_type || null,
-      size: typeof d.file_size === 'number' ? d.file_size : null,
-      width: null,
-      height: null,
-      duration: null,
-    };
-  }
-  if (Array.isArray(message.photo) && message.photo.length > 0) {
-    const sizes = [...message.photo].sort(
-      (a, b) => (b.file_size || 0) - (a.file_size || 0),
-    );
-    const p = sizes[0];
-    return {
-      ...base,
-      kind: 'photo',
-      tg_file_id: p.file_id,
-      tg_unique_id: p.file_unique_id || null,
-      file_name: `photo_${p.file_unique_id || 'file'}.jpg`,
-      mime: 'image/jpeg',
-      size: typeof p.file_size === 'number' ? p.file_size : null,
-      width: p.width ?? null,
-      height: p.height ?? null,
-      duration: null,
-    };
-  }
-  if (message.video) {
-    const v = message.video;
-    return {
-      ...base,
-      kind: 'video',
-      tg_file_id: v.file_id,
-      tg_unique_id: v.file_unique_id || null,
-      file_name: v.file_name || `video_${v.file_unique_id || 'file'}.mp4`,
-      mime: v.mime_type || 'video/mp4',
-      size: typeof v.file_size === 'number' ? v.file_size : null,
-      width: v.width ?? null,
-      height: v.height ?? null,
-      duration: typeof v.duration === 'number' ? v.duration : null,
-    };
-  }
-  if (message.audio) {
-    const a = message.audio;
-    return {
-      ...base,
-      kind: 'audio',
-      tg_file_id: a.file_id,
-      tg_unique_id: a.file_unique_id || null,
-      file_name: a.file_name || `audio_${a.file_unique_id || 'file'}.mp3`,
-      mime: a.mime_type || 'audio/mpeg',
-      size: typeof a.file_size === 'number' ? a.file_size : null,
-      width: null,
-      height: null,
-      duration: typeof a.duration === 'number' ? a.duration : null,
-    };
-  }
-  if (message.voice) {
-    const v = message.voice;
-    return {
-      ...base,
-      kind: 'voice',
-      tg_file_id: v.file_id,
-      tg_unique_id: v.file_unique_id || null,
-      file_name: `voice_${v.file_unique_id || 'file'}.ogg`,
-      mime: v.mime_type || 'audio/ogg',
-      size: typeof v.file_size === 'number' ? v.file_size : null,
-      width: null,
-      height: null,
-      duration: typeof v.duration === 'number' ? v.duration : null,
-    };
-  }
-  if (message.animation) {
-    const a = message.animation;
-    return {
-      ...base,
-      kind: 'document',
-      tg_file_id: a.file_id,
-      tg_unique_id: a.file_unique_id || null,
-      file_name: a.file_name || `animation_${a.file_unique_id || 'file'}.mp4`,
-      mime: a.mime_type || 'video/mp4',
-      size: typeof a.file_size === 'number' ? a.file_size : null,
-      width: a.width ?? null,
-      height: a.height ?? null,
-      duration: typeof a.duration === 'number' ? a.duration : null,
-    };
+  for (const field of SERVICE_FIELDS) {
+    if (message[field] !== undefined && message[field] !== null) return field;
   }
   return null;
 }
 
-// Search files by name: case-insensitive substring over title,
-// description, category and every part file name. `file` carries
-// { title, description, category, fileNames: [] }. Empty query
-// matches nothing.
-export function searchFiles(files, query) {
-  const q = String(query ?? '').trim().toLowerCase();
-  if (!q) return [];
-  const list = Array.isArray(files) ? files : [];
-  return list.filter((f) => {
-    const hay = [
-      f.title || '',
-      f.description || '',
-      f.category || '',
-      ...(Array.isArray(f.fileNames) ? f.fileNames : []),
-    ]
-      .join(' ')
-      .toLowerCase();
-    return hay.includes(q);
-  });
+export function isServiceMessage(message) {
+  return serviceKind(message) !== null;
 }
 
-// Map a getChatMember status to force-join membership. creator /
-// administrator / member / restricted are members; left / kicked are
-// not. Unknown statuses are treated as not a member (fail closed).
-export function isMemberStatus(status) {
-  return (
-    status === 'creator' ||
-    status === 'administrator' ||
-    status === 'member' ||
-    status === 'restricted'
+// --- Anti-spam ---
+
+const LINK_RE =
+  /(https?:\/\/|www\.|t\.me\/|telegram\.me\/|\b[a-z0-9-]+\.(com|net|org|io|ir|xyz|top|site|online|shop|link|me|app|dev)\b)/i;
+
+export function containsLink(text) {
+  return LINK_RE.test(String(text ?? ''));
+}
+
+export function messageText(message) {
+  return String(message?.text || message?.caption || '').trim();
+}
+
+export function findBannedWord(text, bannedWords) {
+  const hay = String(text ?? '').toLowerCase();
+  if (!hay) return null;
+  for (const word of Array.isArray(bannedWords) ? bannedWords : []) {
+    const w = String(word || '').trim().toLowerCase();
+    if (w && hay.includes(w)) return w;
+  }
+  return null;
+}
+
+export function textHash(text) {
+  const s = String(text ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
+  return h.toString(36);
+}
+
+// Decide whether a public-group message is spam. Normal discussion
+// is never punished: links are only blocked for members in their
+// first day, and only clear flood/repeat counts.
+export function spamVerdict({ text, joinedAt, now, bannedWords, recent }) {
+  const at = Number(now) || Date.now();
+  if (findBannedWord(text, bannedWords)) return { spam: true, reason: 'banned' };
+  const joined = Number(joinedAt) || 0;
+  if (joined && at - joined < LIMITS.newMemberLinkBlockMs && containsLink(text)) {
+    return { spam: true, reason: 'new-member-link' };
+  }
+  const times = (recent?.times || []).filter((t) => at - t < LIMITS.floodWindowMs);
+  if (times.length >= LIMITS.floodMax) return { spam: true, reason: 'flood' };
+  const hash = textHash(text);
+  const repeats = (recent?.hashes || []).filter(
+    (r) => r.hash === hash && at - r.at < LIMITS.repeatWindowMs,
+  );
+  if (text && repeats.length >= LIMITS.repeatMax - 1) {
+    return { spam: true, reason: 'repeat' };
+  }
+  return { spam: false, reason: null };
+}
+
+export function nextRecentState(recent, text, now) {
+  const at = Number(now) || Date.now();
+  const times = [...(recent?.times || []), at]
+    .filter((t) => at - t < LIMITS.repeatWindowMs)
+    .slice(-20);
+  const hashes = [...(recent?.hashes || []), { hash: textHash(text), at }]
+    .filter((r) => at - r.at < LIMITS.repeatWindowMs)
+    .slice(-20);
+  return { times, hashes };
+}
+
+export const SPAM_REASON_FA = {
+  banned: 'کلمه ممنوع',
+  'new-member-link': 'لینک از عضو تازه',
+  flood: 'ارسال پشت سر هم',
+  repeat: 'پیام تکراری',
+};
+
+// --- Submissions ---
+
+export function validateSubmission(kind, text) {
+  if (!SUBMISSION_KINDS[kind]) return { ok: false, error: 'نوع ارسال مشخص نیست.' };
+  const body = String(text ?? '').trim();
+  if (body.length < LIMITS.minText) {
+    return {
+      ok: false,
+      error: `متن خیلی کوتاه است؛ دست‌کم ${LIMITS.minText} حرف بنویس تا بقیه بفهمند چه ساخته‌ای یا سؤالت چیست.`,
+    };
+  }
+  if (body.length > LIMITS.maxText) {
+    return { ok: false, error: `متن خیلی بلند است؛ حداکثر ${LIMITS.maxText} حرف.` };
+  }
+  return { ok: true, text: body };
+}
+
+export function submissionRateCheck(rows, now) {
+  const at = Number(now) || Date.now();
+  const list = Array.isArray(rows) ? rows : [];
+  const pending = list.filter((r) => r.status === 'pending').length;
+  if (pending >= LIMITS.maxPendingPerUser) {
+    return {
+      ok: false,
+      error: 'یک ارسال در صف بررسی داری؛ اول تکلیف آن مشخص شود، بعد دوباره بفرست.',
+    };
+  }
+  const today = list.filter((r) => at - Number(r.created_at || 0) < 24 * 60 * 60 * 1000);
+  if (today.length >= LIMITS.maxPerDay) {
+    return { ok: false, error: 'سقف ارسال امروزت پر شده؛ فردا دوباره تلاش کن.' };
+  }
+  return { ok: true };
+}
+
+export function isDuplicatePending(rows, text) {
+  const body = String(text ?? '').trim();
+  return (Array.isArray(rows) ? rows : []).some(
+    (r) => r.status === 'pending' && String(r.text || '').trim() === body,
   );
 }
 
-// Build the users-table row from a Telegram `from` object (everything
-// Telegram already provides — never anything the user was asked for).
-// `existing` is the stored row or null; `nowMs` is the interaction
-// time. first_seen is set once and never overwritten; is_member is
-// only overwritten when a fresh value is given (null keeps the old).
-export function buildUserRow(from, existing, nowMs, isMember) {
+// --- Texts (RTL-safe: hashtags at line ends, links on own lines) ---
+
+export function startText() {
+  const shelves = SHELVES.map((s) => `${s.emoji} ${s.label} ${s.tag}`).join('\n');
+  return [
+    'به Erffan Hub خوش اومدی 🛠️',
+    '',
+    'اینجا منبع همه‌چیز برای آدم‌هایی مثل ماست.',
+    'آن‌هایی که خودشان یاد می‌گیرند و ابزار واقعی می‌سازند.',
+    '',
+    'پنج بخش اصلی داریم:',
+    '',
+    shelves,
+    '',
+    'ساخته‌ت را بفرست تا در کانال منتشر شود، یا سؤالت را بپرس تا بقیه کمک کنند.',
+    '',
+    'Learn · Build · Share',
+  ].join('\n');
+}
+
+export function rulesText() {
+  return [
+    'قوانین کامیونیتی 📌',
+    '',
+    '۱. احترام به همه؛ بحث درباره ایده و کد، نه آدم‌ها.',
+    '۲. اسپم و تبلیغ ممنوع؛ لینک فقط وقتی به بحث کمک کند.',
+    '۳. سؤال را کامل بپرس: چه می‌خواستی، چه شد، چه خطایی گرفتی.',
+    '۴. ساخته دیگران را با اسم خودشان منتشر کن.',
+    '۵. فایل و ابزار را مستقیم در کانال می‌گیری؛ از کسی پول یا اطلاعات شخصی نخواه.',
+    '',
+    'پیام نامناسب دیدی؟ روی همان پیام ریپلای کن و بنویس /report',
+  ].join('\n');
+}
+
+export function linksText(cfg) {
+  const bare = (u) => String(u).replace('https://', '');
+  return [
+    'از اینجا شروع کن:',
+    '',
+    '🌐 همه پروژه‌ها',
+    bare(SITE_URL),
+    '',
+    '💻 گیت‌هاب',
+    bare(GITHUB_URL),
+    '',
+    '📝 چیت‌شیت‌ها',
+    bare(GISTS_URL),
+    '',
+    '📣 کانال',
+    bare(cfg.channelUrl),
+    '',
+    '💬 گروه بحث و کمک',
+    bare(cfg.groupUrl),
+  ].join('\n');
+}
+
+export function submitPromptText(kind) {
+  if (kind === 'build') {
+    return [
+      'ساخته‌ت را بفرست 🚀',
+      '',
+      'یک متن کوتاه بنویس: چه ساخته‌ای، به چه دردی می‌خورد، لینکش کجاست.',
+      'عکس هم می‌توانی همراه متن بفرستی.',
+      'بعد از تأیید، با اسم خودت در کانال منتشر می‌شود.',
+      '',
+      'برای لغو بنویس /cancel',
+    ].join('\n');
+  }
+  return [
+    'سؤالت را بفرست 🆘',
+    '',
+    'کامل بنویس: چه می‌خواستی، چه شد، چه خطایی گرفتی.',
+    'بعد از تأیید، با اسم خودت در کانال منتشر می‌شود تا بقیه جواب بدهند.',
+    '',
+    'برای لغو بنویس /cancel',
+  ].join('\n');
+}
+
+export function controlSubmissionText(sub) {
+  const kind = SUBMISSION_KINDS[sub.kind] || SUBMISSION_KINDS.build;
+  return truncate(
+    [
+      `${kind.emoji} ${kind.label} جدید — منتظر تصمیم تو`,
+      '',
+      sub.text,
+      '',
+      `از: ${authorCredit(sub)}`,
+    ].join('\n'),
+    1000,
+  );
+}
+
+export function channelPostText(sub) {
+  const kind = SUBMISSION_KINDS[sub.kind] || SUBMISSION_KINDS.build;
+  const head = sub.kind === 'build' ? '🚀 ساخته یکی از اعضا' : '🆘 سؤال یکی از اعضا';
+  return truncate(
+    [head, '', sub.text, '', `از: ${authorCredit(sub)}`, '', kind.tag].join('\n'),
+    1000,
+  );
+}
+
+export function channelPostLink(cfg, messageId) {
+  if (!messageId) return null;
+  const base = String(cfg.channelUrl || '').replace(/\/$/, '');
+  return base ? `${base}/${messageId}` : null;
+}
+
+export function archiveSubmissionText(sub, decision, postLink) {
+  const kind = SUBMISSION_KINDS[sub.kind] || SUBMISSION_KINDS.build;
+  if (decision === 'approved') {
+    const lines = [
+      `✅ ${kind.label} منتشر شد ${kind.tag}`,
+      '',
+      truncate(sub.text, 600),
+      '',
+      `از: ${authorCredit(sub)}`,
+    ];
+    if (postLink) lines.push('', 'پست کانال:', postLink.replace('https://', ''));
+    return lines.join('\n');
+  }
+  return `❌ ${kind.label} رد شد — از: ${authorCredit(sub)}\n${truncate(sub.text, 300)}`;
+}
+
+export function archiveSpamText({ user, reason, text }) {
+  return [
+    `🧹 اسپم حذف شد — ${SPAM_REASON_FA[reason] || reason}`,
+    `از: ${authorCredit(user)}`,
+    truncate(text, 300),
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+export function controlReportText(report) {
+  return truncate(
+    [
+      '🚨 گزارش عضو — منتظر تصمیم تو',
+      '',
+      report.text || '(پیام بدون متن)',
+      '',
+      `فرستنده پیام: ${authorCredit({ username: report.target_username, display_name: report.target_name })}`,
+      `گزارش از: ${authorCredit({ username: report.reporter_username, display_name: report.reporter_name })}`,
+    ].join('\n'),
+    1000,
+  );
+}
+
+export function controlRepeatOffenderText(user, count) {
+  return [
+    '⚠️ اسپم تکراری — نیاز به نگاه تو',
+    '',
+    `${authorCredit(user)} در یک روز گذشته ${count} پیام اسپم داشته.`,
+    'اگر لازم است، خودت در گروه محدود یا حذفش کن.',
+  ].join('\n');
+}
+
+export function ideaText(text) {
+  return ['💡 ایده', '', truncate(String(text || '').trim(), 1200), '', '#ایده'].join('\n');
+}
+
+export function settingsText(settings, bannedWords) {
+  const on = (v) => (v ? 'روشن ✅' : 'خاموش ⛔');
+  return [
+    'تنظیمات دستیار کامیونیتی ⚙️',
+    '',
+    `تمیزکننده پیام‌های سیستمی: ${on(settings.cleaner)}`,
+    `ضداسپم گروه: ${on(settings.antispam)}`,
+    '',
+    `کلمه‌های ممنوع: ${bannedWords.length ? bannedWords.join('، ') : '(هیچ‌کدام)'}`,
+    '',
+    'برای تغییر کلمه‌ها:',
+    '/banword کلمه',
+    '/unbanword کلمه',
+  ].join('\n');
+}
+
+export function statsText(stats) {
+  const lines = ['آمار کامیونیتی 📊', ''];
+  if (stats.channelMembers != null) lines.push(`اعضای کانال: ${stats.channelMembers}`);
+  if (stats.groupMembers != null) lines.push(`اعضای گروه بحث و کمک: ${stats.groupMembers}`);
+  lines.push(
+    `کاربران ربات: ${stats.users}`,
+    `ساخته و سؤال در صف بررسی: ${stats.pending}`,
+    `منتشرشده: ${stats.approved}`,
+    `ردشده: ${stats.rejected}`,
+    `اسپم حذف‌شده: ${stats.spam}`,
+    `گزارش‌های اعضا: ${stats.reports}`,
+    `ایده‌های ذخیره‌شده: ${stats.ideas}`,
+  );
+  return lines.join('\n');
+}
+
+export function pendingText(rows) {
+  if (!rows.length) return 'صف بررسی خالی است ✅\nاتاق فرمان تمیز است؛ کاری برای انجام نیست.';
+  const lines = ['در صف بررسی ⏳', ''];
+  for (const r of rows) {
+    const kind = SUBMISSION_KINDS[r.kind] || SUBMISSION_KINDS.build;
+    lines.push(`${kind.emoji} ${kind.label} از ${authorCredit(r)}: ${truncate(r.text, 80)}`);
+  }
+  lines.push('', 'اگر کارت یک مورد گم شده، دکمه‌اش را بزن تا دوباره در اتاق فرمان بیاید.');
+  return lines.join('\n');
+}
+
+export function parseSettings(raw) {
+  const get = (key) => {
+    const v = raw?.[key];
+    if (v === undefined || v === null) return true;
+    return !(v === '0' || v === 0 || v === false || v === 'false');
+  };
+  return { cleaner: get('cleaner'), antispam: get('antispam') };
+}
+
+export function parseBannedWords(raw) {
+  if (raw === undefined || raw === null || raw === '') return [...DEFAULT_BANNED_WORDS];
+  try {
+    const list = JSON.parse(raw);
+    if (Array.isArray(list)) return list.map((w) => String(w)).filter(Boolean);
+  } catch {
+    // fall through to comma split
+  }
+  return String(raw)
+    .split(',')
+    .map((w) => w.trim())
+    .filter(Boolean);
+}
+
+export function buildUserRow(from, existing, nowMs) {
   const now = Number(nowMs) || Date.now();
   const base = existing || {};
   return {
@@ -342,218 +488,22 @@ export function buildUserRow(from, existing, nowMs, isMember) {
     last_name: from?.last_name ?? base.last_name ?? null,
     language_code: from?.language_code ?? base.language_code ?? null,
     is_premium: from?.is_premium ? 1 : 0,
-    // The phone is only ever set from a shared contact (see
-    // setUserPhone); an interaction never clears it.
-    phone: base.phone ?? null,
-    // The wallet balance is only ever changed by wallet operations
-    // (top-up / purchase); an interaction never touches it.
-    balance: base.balance ?? 0,
+    group_joined_at: base.group_joined_at ?? null,
     first_seen: base.first_seen ?? now,
     last_seen: now,
-    is_member:
-      isMember === null || isMember === undefined ? (base.is_member ?? null) : isMember ? 1 : 0,
   };
 }
 
-// Aggregate download rows into per-file counts: { fileId: { count,
-// lastAt } }. Rows are { file_id, downloaded_at }.
-export function aggregateDownloads(rows) {
-  const out = {};
-  for (const r of Array.isArray(rows) ? rows : []) {
-    const id = r.file_id;
-    if (!id) continue;
-    const at = Number(r.downloaded_at) || 0;
-    if (!out[id]) out[id] = { count: 0, lastAt: 0 };
-    out[id].count += 1;
-    if (at > out[id].lastAt) out[id].lastAt = at;
-  }
-  return out;
+export function photoFileId(message) {
+  const photos = message?.photo;
+  if (!Array.isArray(photos) || photos.length === 0) return null;
+  const best = [...photos].sort((a, b) => (b.file_size || 0) - (a.file_size || 0))[0];
+  return best?.file_id || null;
 }
 
-// Count users whose first_seen is within the last `windowMs` before
-// `nowMs` (e.g. 24h / 7d for "new users").
-export function countNewUsers(userRows, nowMs, windowMs) {
-  const cutoff = nowMs - windowMs;
-  return (Array.isArray(userRows) ? userRows : []).filter(
-    (u) => Number(u.first_seen) >= cutoff,
-  ).length;
-}
-
-// Parse a GitHub /users/:user/repos response: drop forks, newest
-// first, keep only what the projects screen shows.
-export function parseGitHubRepos(json) {
-  const list = Array.isArray(json) ? json : [];
-  return list
-    .filter((r) => r && !r.fork)
-    .map((r) => ({
-      name: r.name || '',
-      description: r.description || null,
-      language: r.language || null,
-      stars: typeof r.stargazers_count === 'number' ? r.stargazers_count : 0,
-      url: r.html_url || '',
-      updated_at: r.updated_at || null,
-    }))
-    .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')));
-}
-
-// --- Abuse limits (per user, stored as settings timestamps) ---
-export const SUPPORT_COOLDOWN_MS = 60 * 1000;
-export const SEARCH_COOLDOWN_MS = 3 * 1000;
-export const MAX_PENDING_RECEIPTS = 3;
-export const GITHUB_CACHE_TTL_MS = 10 * 60 * 1000;
-export const GITHUB_REFRESH_MIN_MS = 60 * 1000;
-
-// Milliseconds left in a cooldown started at lastAt (0 = allowed).
-export function cooldownRemainingMs(lastAt, nowMs, cooldownMs) {
-  const last = Number(lastAt) || 0;
-  if (!last) return 0;
-  return Math.max(0, last + (Number(cooldownMs) || 0) - (Number(nowMs) || 0));
-}
-
-export function countPendingReceipts(rows, userId) {
-  return (Array.isArray(rows) ? rows : []).filter(
-    (r) => r.status === 'pending' && Number(r.user_id) === Number(userId),
-  ).length;
-}
-
-// True when the cached GitHub list is young enough to serve as-is.
-// A forced refresh still respects the shorter minimum interval, so
-// tapping refresh cannot burn the GitHub rate limit.
-export function githubCacheUsable(fetchedAt, nowMs, forceRefresh) {
-  const fetched = Number(fetchedAt) || 0;
-  if (!fetched) return false;
-  const age = (Number(nowMs) || 0) - fetched;
-  if (age < 0) return true;
-  return age < (forceRefresh ? GITHUB_REFRESH_MIN_MS : GITHUB_CACHE_TTL_MS);
-}
-
-// --- Atomic-update result handling ---
-// A conditional UPDATE (WHERE status='pending', WHERE balance>=price)
-// is the claim: exactly one concurrent caller changes one row. The
-// platform follows Drizzle, so .returning() yields the changed rows;
-// .run() results carry the count in one of these shapes. Returns the
-// changed-row count, or null when the result does not report it.
-export function runChanges(result) {
-  if (Array.isArray(result)) return result.length;
-  const candidates = [
-    result?.changes,
-    result?.rowsAffected,
-    result?.meta?.changes,
-    result?.meta?.rows_written,
-  ];
-  for (const c of candidates) {
-    if (typeof c === 'number' && Number.isFinite(c)) return c;
-  }
-  return null;
-}
-
-// Settle a receipt exactly once: claim() performs the conditional
-// pending -> approved/rejected update and resolves true only for the
-// caller that changed the row. Only that caller may credit. If the
-// credit fails, onCreditError() reverts the claim to pending so the
-// owner can retry instead of the receipt being approved unpaid.
-export async function settleReceiptOnce({ approve, claim, credit, onCreditError }) {
-  const claimed = await claim(approve ? 'approved' : 'rejected');
-  if (!claimed) return { status: 'already' };
-  if (!approve) return { status: 'rejected' };
-  try {
-    const balance = await credit();
-    return { status: 'approved', balance };
-  } catch (err) {
-    if (onCreditError) {
-      try {
-        await onCreditError();
-      } catch {
-        // The claim stays approved; the owner fixes the balance by hand.
-      }
-    }
-    throw err;
-  }
-}
-
-// --- Purchase claim state machine ---
-// One settings row per user/file/version records the attempt:
-// charging -> charged -> delivered, or charged -> refunding ->
-// credited -> refunded when delivery fails. A fresh claim blocks a
-// second charge (double tap); a delivered claim re-delivers free for
-// a short window (the file message self-deletes after 60s); a stale
-// charged claim (crash after debit) retries delivery without
-// charging again; a refunded/failed/stale claim may be reclaimed.
-export const PURCHASE_CLAIM_FRESH_MS = 60 * 1000;
-export const PURCHASE_REDELIVER_MS = 10 * 60 * 1000;
-
-export function purchaseClaimDecision(claim, nowMs) {
-  if (!claim || typeof claim !== 'object') return 'claim';
-  const age = (Number(nowMs) || 0) - (Number(claim.at) || 0);
-  switch (claim.state) {
-    case 'delivered':
-      return age < PURCHASE_REDELIVER_MS ? 'already_paid' : 'claim';
-    case 'charging':
-    case 'refunding':
-      return age < PURCHASE_CLAIM_FRESH_MS ? 'in_progress' : 'claim';
-    case 'charged':
-      return age < PURCHASE_CLAIM_FRESH_MS ? 'in_progress' : 'retry_delivery';
-    case 'credited':
-      return 'finish_refund';
-    default:
-      return 'claim';
-  }
-}
-
-// Charge, deliver, and reverse the charge automatically when
-// delivery fails. debit() resolves { ok, balance } or
-// { error: 'insufficient', balance, missing }; deliver() resolves
-// { ok } or { error }; refund() credits the price back and records
-// the reversal. The refund runs at most once per attempt, so a
-// retry after a failure charges exactly once net.
-export async function chargeDeliverOrRefund({ debit, deliver, refund }) {
-  const bought = await debit();
-  if (!bought?.ok) return { ...bought, delivered: false };
-  let done;
-  try {
-    done = await deliver();
-  } catch (err) {
-    done = { error: err?.message || 'delivery failed' };
-  }
-  if (!done?.error) return { ok: true, delivered: true, balance: bought.balance };
-  const balance = await refund();
-  return {
-    error: 'delivery_failed',
-    deliveryError: done.error,
-    delivered: false,
-    refunded: true,
-    balance,
-  };
-}
-
-// --- Backup minimization ---
-// The owner backup is an allowlist, not a full dump: phone numbers,
-// pending/screen/rate settings, receipt file ids, private group
-// message ids, the GitHub cache and expiring-message rows never
-// leave the database in a backup file.
-const BACKUP_FIELDS = {
-  files: ['id', 'title', 'description', 'category', 'price', 'version', 'kind', 'size_total', 'parts_count', 'downloads', 'created_at', 'updated_at'],
-  file_parts: ['id', 'file_id', 'version', 'part_no', 'tg_file_id', 'tg_unique_id', 'file_name', 'mime', 'size', 'width', 'height', 'duration'],
-  file_versions: ['id', 'file_id', 'version', 'title', 'description', 'created_at'],
-  downloads: ['id', 'file_id', 'version', 'user_id', 'username', 'downloaded_at'],
-  users: ['user_id', 'username', 'first_name', 'last_name', 'language_code', 'is_premium', 'balance', 'first_seen', 'last_seen', 'is_member'],
-  wallet_transactions: ['id', 'user_id', 'username', 'kind', 'amount', 'file_id', 'status', 'receipt_message_id', 'created_at', 'decided_at'],
-  support_messages: ['id', 'user_id', 'username', 'kind', 'text', 'answered', 'created_at'],
-};
-
-export function minimizeBackup(tables) {
-  const out = {};
-  const settingsRows = Array.isArray(tables?.settings) ? tables.settings : [];
-  out.settings = settingsRows
-    .filter((r) => r?.key === 'file_counter')
-    .map((r) => ({ key: r.key, value: r.value ?? null }));
-  for (const [table, fields] of Object.entries(BACKUP_FIELDS)) {
-    const rows = Array.isArray(tables?.[table]) ? tables[table] : [];
-    out[table] = rows.map((row) => {
-      const picked = {};
-      for (const field of fields) picked[field] = row?.[field] ?? null;
-      return picked;
-    });
-  }
-  return out;
+export function parseCommand(text) {
+  const body = String(text ?? '').trim();
+  if (!body.startsWith('/')) return null;
+  const parts = body.split(/\s+/);
+  return { command: parts[0].split('@')[0].toLowerCase(), args: parts.slice(1) };
 }

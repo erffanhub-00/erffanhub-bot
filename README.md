@@ -1,98 +1,117 @@
-# ErffanHub Files
+# Erffan Hub Community Assistant — @erffanhubbot
 
-> [فارسی](README_fa.md)
+A Telegram bot on **Telegram Serverless** (no server, no Cloudflare
+Worker, no Mini App) that runs the Erffan Hub community. It replaced
+the old file-library bot entirely: no file library, no premium
+files, no wallet, no force-join, no dashboard.
 
-A public Telegram bot on **Telegram Serverless** (no server of its own to maintain): a showcase + file library + wallet for Erfan.
+## The five places — one job each
 
-**Bot:** [@erffanhubbot](https://t.me/erffanhubbot)
+| Place | Job |
+| --- | --- |
+| **Channel** Erffan Hub | Official public output only |
+| **Public group** «بحث و کمک» | Members talk and help each other |
+| **Bot private chat** | Member intake + menu |
+| **Control group** «اتاق فرمان» (private, owner + bot) | **Action only** — pending approvals, reports, alerts. Every message needs the owner's decision; when resolved, the bot deletes it. Inbox-zero. |
+| **Archive group** «آرشیو» (private, owner + bot) | **Record only** — published builds/questions with the channel link, moderation log, stats snapshots, idea bank. No buttons, no decisions. |
 
-## Features
+Principle: **control = present/action, archive = past/record.** The
+bot moves every item from control to archive after the decision.
 
-- **Force-join:** the bot is connected to his channel and a public group. On `/start` it checks membership in both; until the user joins, the menu stays locked.
-- **GitHub projects:** `/projects` fetches his public repos live from the GitHub API (name, description, language, stars, link), cached in SQLite so it still works when GitHub is down.
-- **Socials:** Telegram, X and GitHub links (editable in `tgcloud/lib/config.js`).
-- **File library:** a private DB group (only the owner + the bot) is the database. The owner sends a file there, the bot gives it an auto ID (`F001`, `F002`…) and asks for a title + description + category in the same group. Users find files by browsing categories, by ID (`F001`) or by name search, and the bot forwards the file to them (the original Telegram `file_id` — nothing is re-uploaded, the original file name is never changed).
-- **Categories:** at ingest the owner picks a category (existing categories as buttons, or «دسته جدید» to create one; skipped → «سایر»). Users browse 📁 فایل‌ها by category first. `/setcat F001 <category>` in the DB group changes a category later. Search also matches the category.
-- **Multi-part files:** `/bundle` → send the parts → `/done` → one ID for the whole bundle.
-- **Versions:** `/update F001` + a new file → version v2; old versions stay retrievable, latest is the default.
-- **User data (automatic, never asked):** everything Telegram already gives the bot — user id, username, name, language, is_premium, first seen, last active, force-join status, downloads — is stored in the `users` table. The bot never asks a user for personal info. The ONE exception: on download, a user who never shared a phone is offered an optional native share-contact button («📱 ارسال شماره تلفن (اختیاری)») plus «ادامه بدون شماره». The phone is never required — the file is always delivered, and a user who shared once is never asked again. The phone is visible only in the owner-only `/stats`.
-- **Owner stats:** `/stats` (owner only) shows file stats (per-file downloads, last downloaded) and user stats (totals, new users, user list, per-user download history). It also has user search (by name, username or id), a transactions list and a broadcast button («📣 اطلاع‌رسانی به همه») plus per-user messaging.
-- **Premium files + wallet:** a file can be free or premium (price in Toman). The owner picks free/premium at ingest and types the price (`/setprice F001 50000` changes it later; 0 = free). A premium download is paid from the user's wallet balance, shown in the main menu. Top-ups are card-to-card: the user sees the owner's card number, picks an amount and sends a receipt photo. Receipts land in a separate private receipts group with ✅ تایید / ❌ رد buttons; approval credits the wallet (and auto-delivers a pending premium file), rejection notifies the user and deletes the receipt message. No monthly subscription — every premium file has its own price. Wallet debits/credits are atomic (concurrent taps cannot overspend or double-credit a receipt), a failed delivery refunds automatically, and support/search/receipt actions are rate-limited per user.
-- **Anti-clutter:** every screen is shown by deleting the previous screen message and sending a fresh one at the bottom of the chat, so the active screen is always the last message. The user's own command/text messages are deleted after handling. Delivered files delete themselves 60 seconds after delivery (the caption says so) and one-off notices (wallet charged, receipt rejected) after 20 seconds. Telegram Serverless has no timer, so deletion is swept two ways: lazily on every use of the bot, and on a real timer by the tiny Cloudflare Worker in `cleanup-worker/` (once a minute — see its README; if the platform ever refuses its signed call, the lazy sweep still applies). Every screen ends with a generic «◀ بازگشت» button and «🏠 منوی اصلی».
-- **Support:** every user has «💬 پیام به پشتیبانی» in the main menu (and `/support`). Their message (text, photo or file) is forwarded to the owner, who answers from the «✏️ پاسخ» button; the reply is forwarded back to the user.
-- **Owner dashboard (Mini App):** the owner has a «🖥️ داشبورد مدیریت» button in the main menu that opens a full management dashboard (hosted by the same app, `dashboard/`): stats, users (search + balance fix + message), files (search + edit title/description/category/price + delete), transactions, pending receipts (approve/reject), support inbox (reply), broadcast (all / one file's downloaders / one user), database (table counts, minimized JSON backup without phone numbers or pending settings, clear downloads/cache). Every endpoint checks the caller is the owner. While the dashboard is open it calls the `cleanup` endpoint every 30 seconds, so self-deleting messages are swept on a real timer with no extra setup.
+The two private groups are the same groups the old file bot used:
+the old DB group becomes «اتاق فرمان», the old receipts group
+becomes «آرشیو». Their IDs in `config.js` do not change.
 
-## Setup
+## What it does
 
-1. **BotFather:** create a NEW bot, open it → **Serverless** → turn it on. Get the CLI access token (Serverless → CLI Access → Access token). Its form is `app<id>:<secret>` — this is NOT the bot API token.
-2. **Create the channel, the public group, the private DB group and the private receipts group.** Add the bot as **admin in the channel** (so it can check membership), as **admin in the DB group and the receipts group** (delete rights, so it can clean up) and as a **member in the public group**.
-3. **Fill `tgcloud/lib/config.js` locally:** `OWNER_TELEGRAM_ID`, `CHANNEL_ID`, `GROUP_ID`, `DB_GROUP_ID`, `RECEIPTS_GROUP_ID`, `CHANNEL_URL`, `GROUP_URL`, `CARD_NUMBER`. Get the ids from @userinfobot / @getmyid_bot. The repo copy keeps placeholders (`0` / `''`) and fails closed while they are unset (owner `0` refuses everyone; an empty `CARD_NUMBER` shows "not configured" instead of a card). The card users see for top-ups comes from this local config at runtime. Never commit the real values — after filling them in, keep them out of git:
+- **Member submissions** — a member sends a build or a question in
+  the bot's private chat (text/link, photo optional). It lands in
+  the control group with ✅ approve / ❌ reject buttons. Approve
+  publishes it to the channel with the right hashtag (`#ساخته_من`
+  for builds, `#کمک` for questions) and the author's credit,
+  records the final entry in the archive, notifies the member, and
+  deletes the control card. Reject notifies the member politely,
+  logs one line in the archive, and deletes the card. One pending
+  submission per member, with a daily cap, so the queue cannot be
+  spammed.
+- **Group cleaner** — join/leave and other service messages in
+  «بحث و کمک» are deleted automatically, so members never see
+  "X joined the group" lines.
+- **Anti-spam** — links from members in their first day, banned
+  words, flood and repeat messages are deleted and logged in the
+  archive. Normal discussion is never punished. Only a repeat
+  offender alerts the control group. Members can reply to a bad
+  message with `/report`; the report card waits in the control
+  group, where the owner deletes the message or dismisses it.
+- **Owner tools (control group only)** — `/pending` (review queue),
+  `/settings` (cleaner / anti-spam toggles, banned words via
+  `/banword` and `/unbanword`), `/stats` (members, submissions,
+  spam, reports, ideas — with a button to snapshot it into the
+  archive), `/idea <text>` (idea bank). Anything the owner sends or
+  forwards in the archive group is stored there tagged `#ایده`.
+- **Member menu** — `/start` shows the five shelves (`#یاد_بگیر`,
+  `#بساز`, `#ابزار`, `#کمک`, `#ساخته_من`), rules, and links to the
+  site, GitHub and Gists.
+
+## Setup (owner steps)
+
+1. **Rename the two private groups**: old DB group → `اتاق فرمان`,
+   old receipts group → `آرشیو`. Only you and the bot inside each.
+2. **Bot admin rights**:
+   - Channel: admin with **post messages** (to publish approvals).
+   - «بحث و کمک»: admin with **delete messages** (cleaner +
+     anti-spam).
+   - «اتاق فرمان» and «آرشیو»: admin with **delete messages**
+     (inbox-zero cleanup and idea-bank tidying).
+3. **Privacy mode off**: in BotFather → your bot → Bot Settings →
+   Group Privacy → **Turn off**. Without this the bot cannot see
+   ordinary group messages, so anti-spam and `/report` will not
+   work (service messages and commands still arrive).
+4. **Config**: keep your existing `tgcloud/lib/config.js` values —
+   `OWNER_TELEGRAM_ID`, `CHANNEL_ID`, `GROUP_ID`, `DB_GROUP_ID`
+   (now the control group), `RECEIPTS_GROUP_ID` (now the archive),
+   `CHANNEL_URL`, `GROUP_URL`. No new key is required; the old
+   `CARD_NUMBER` / `GITHUB_USER` / `SOCIALS` keys are ignored and
+   can be deleted. Never commit real IDs or tokens.
+5. **Deploy**:
    ```sh
-   git update-index --skip-worktree tgcloud/lib/config.js
-   ```
-   (Undo with `--no-skip-worktree` if you ever need to edit the committed placeholders; restore placeholders before committing.)
-4. **Deploy:**
-   ```sh
-   npm install
-   npx tgcloud login        # paste the app<id>:<secret> token
+   git pull
    npx tgcloud push
-   npx tgcloud migrate      # creates settings, files, file_parts,
-                            # file_versions, downloads, users, github_cache,
-                            # wallet_transactions, expiring_messages
-                            # (+ price/balance columns)
+   npx tgcloud migrate
    ```
-5. **Try it:** `/start` in the bot. In the DB group, send a file and follow the bot's prompts.
+   `migrate` adds the new tables/columns. The old file-library
+   tables stay in the database, unused and harmless.
 
-## Commands
+## Test checklist (after deploy)
 
-- `/start` — main menu (force-join checked first)
-- `/projects` — GitHub projects
-- `/socials` — social links
-- `/files` — browse the file library (categories first)
-- `/get F001` — open a file by id (bare `F001` also works)
-- `/search` — search files by name (title, description, category, file name)
-- `/wallet` — wallet balance, top-up and my transactions
-- `/support` — message the owner (support)
-- `/stats` — owner-only stats (files + users + wallet + notify + database)
-- `🖥️ داشبورد مدیریت` — owner-only Mini App dashboard (button in the main menu)
-- `/help` — help
+- [ ] `/start` in the bot's private chat shows the five shelves.
+- [ ] Submit a build → card appears in «اتاق فرمان» only.
+- [ ] Approve it → post appears in the channel with `#ساخته_من`,
+      record with the post link appears in «آرشیو», card is gone
+      from «اتاق فرمان», member gets the published notice.
+- [ ] Submit a question and reject it → nothing on the channel,
+      one line in «آرشیو», card gone, member notified.
+- [ ] A new account joins «بحث و کمک» → no "joined" line stays.
+- [ ] That new account posts a link → message deleted, log line in
+      «آرشیو», nothing in «اتاق فرمان».
+- [ ] Reply to a message with `/report` → report card in
+      «اتاق فرمان»; delete it from there.
+- [ ] `/settings`, `/stats`, `/pending` work in «اتاق فرمان» and
+      nowhere else.
+- [ ] Send/forward a message in «آرشیو» → stored with `#ایده`.
 
-DB group (owner only):
-
-- `/bundle` — start a multi-part bundle, `/done` to finish it
-- `/update F001` — new version of a file
-- `/setcat F001 <category>` — change a file's category
-- `/setprice F001 50000` — change a file's price (0 = free)
-- `/del F001` — delete a file (with confirm)
-- `/list` — list all files
-- `/cancel` — cancel a pending input
-
-Receipts group (owner only):
-
-- `/rx <messageId> ok|no` — approve or reject a receipt by its message number (fallback for the ✅ / ❌ buttons)
-
-## Project structure
-
-```text
-tgcloud/          Telegram Serverless handlers, endpoints and library code
-dashboard/        Owner-only Mini App dashboard
-cleanup-worker/   Optional Cloudflare Worker timer for message cleanup
-test/             Node test suite
-package.json      Scripts and package metadata
-```
-
-## Development
+## Develop
 
 ```sh
-npm test             # node --test "test/*.test.js"
-npm run check        # node --check on every source file
+npm test       # node --test "test/*.test.js"
+npm run check  # node --check on every source file
 ```
 
-## License
-
-MIT — see [LICENSE](LICENSE).
-
----
+Layout: `tgcloud/handlers/` wire the platform sdk into
+`tgcloud/lib/flow.js` (all logic, dependency-injected and tested
+with fakes); `tgcloud/lib/pure.js` holds role routing, spam rules
+and texts; `tgcloud/lib/store.js` is the database layer;
+`tgcloud/schema.js` declares the tables.
 
 ## Me
 [![Telegram](https://img.shields.io/badge/Telegram-erffan__hub-blue?style=for-the-badge&logo=telegram)](https://t.me/erffan_hub)
