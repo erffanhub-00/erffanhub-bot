@@ -112,8 +112,10 @@ export async function listPendingSubmissions() {
 
 export async function countSubmissionsByStatus() {
   const rows = await db.select().from(submissions).all();
-  const out = { pending: 0, published: 0, answered: 0, rejected: 0, closed: 0 };
-  for (const r of rows) if (out[r.status] !== undefined) out[r.status] += 1;
+  const out = { pending: 0, published: 0, rejected: 0, withdrawn: 0 };
+  for (const r of rows) {
+    if (r.kind === 'build' && out[r.status] !== undefined) out[r.status] += 1;
+  }
   return out;
 }
 

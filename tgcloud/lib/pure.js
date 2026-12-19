@@ -13,21 +13,14 @@
 //              results and logs, no buttons, no decisions.
 // Principle: control = present/action, archive = past/record.
 
-export const SHELVES = [
-  { emoji: '📚', label: 'آموزش کوتاه، نقشه راه و چیت‌شیت', tag: '#یاد_بگیر' },
-  { emoji: '🛠️', label: 'پروژه قدم‌به‌قدم', tag: '#بساز' },
-  { emoji: '🧰', label: 'ابزار و فایل آماده استفاده', tag: '#ابزار' },
-  { emoji: '🆘', label: 'سؤال و رفع اشکال', tag: '#کمک' },
-  { emoji: '🚀', label: 'نمایش ساخته‌های اعضا', tag: '#ساخته_من' },
-];
-
 export const SITE_URL = 'https://website-erffan.erffanhub.workers.dev';
 export const GITHUB_URL = 'https://github.com/erffanhub-00';
 export const GISTS_URL = 'https://gist.github.com/erffanhub-00';
 
+// Build-only bot (v3.3.0): the question feature is gone. Members
+// ask Erfan through the channel Direct Messages instead.
 export const SUBMISSION_KINDS = {
   build: { label: 'ساخته', tag: '#ساخته_من', emoji: '🚀' },
-  question: { label: 'سؤال', tag: '#کمک', emoji: '🆘' },
 };
 
 export const LIMITS = {
@@ -73,6 +66,14 @@ export function resolveConfig(raw = {}) {
     channelUrl: String(raw.CHANNEL_URL || 'https://t.me/erffan_hub'),
     groupUrl: String(raw.GROUP_URL || 'https://t.me/erffanhub'),
   };
+}
+
+// Channel Direct Messages link for 💬 پیام به عرفان, derived from
+// the configured channel URL (fallback: the Erffan Hub channel).
+export function channelDmUrl(cfg) {
+  const base = String(cfg?.channelUrl || 'https://t.me/erffan_hub').replace(/\/$/, '');
+  if (base.includes('?direct')) return base;
+  return `${base.split('?')[0]}?direct`;
 }
 
 // Which of the five places a chat is.
@@ -217,7 +218,6 @@ export function splitText(text, max = LIMITS.textMessageMax) {
 // the section hashtag header (see flow.js archiveRecord).
 export const ARCHIVE_SECTIONS = {
   builds: { name: '🚀 ساخته‌ها', tag: '#ساخته‌ها' },
-  questions: { name: '🆘 سؤال‌ها', tag: '#سؤال‌ها' },
   reports: { name: '🛡 گزارش‌ها', tag: '#گزارش‌ها' },
   stats: { name: '📊 آمار', tag: '#آمار' },
 };
@@ -298,7 +298,7 @@ export function validateSubmission(kind, text) {
     return {
       ok: false,
       retry: true,
-      error: `متن خیلی کوتاه است؛ دست‌کم ${LIMITS.minText} حرف بنویس تا معلوم شود چه ساخته‌ای یا سؤالت چیست.`,
+      error: `متن خیلی کوتاه است؛ دست‌کم ${LIMITS.minText} حرف بنویس تا معلوم شود چه ساخته‌ای.`,
     };
   }
   if (body.length > LIMITS.maxText) {
@@ -338,19 +338,13 @@ export function isDuplicatePending(rows, text) {
 // --- Texts (RTL-safe: hashtags at line ends, links on own lines) ---
 
 export function startText() {
-  const shelves = SHELVES.map((s) => `${s.emoji} ${s.label} ${s.tag}`).join('\n');
   return [
     'به Erffan Hub خوش اومدی 🛠️',
     '',
-    'اینجا منبع همه‌چیز برای آدم‌هایی مثل ماست.',
-    'آن‌هایی که خودشان یاد می‌گیرند و ابزار واقعی می‌سازند.',
+    'اینجا منبع همه‌چیز برای آدم‌هایی مثل ماست؛ آن‌هایی که خودشان یاد می‌گیرند و ابزار واقعی می‌سازند.',
     '',
-    'پنج بخش اصلی داریم:',
-    '',
-    shelves,
-    '',
-    'ساخته‌ت را بفرست تا در کانال منتشر شود، یا سؤالت را بپرس تا جواب بگیری.',
-    'دکمه‌های پایین صفحه همیشه هستند؛ از همان‌ها شروع کن 👇',
+    '🚀 ساخته‌ت را از دکمه پایین بفرست تا بعد از بررسی با اسم خودت در کانال منتشر شود.',
+    '💬 سؤال یا حرفی داری؟ از دایرکت کانال به عرفان پیام بده.',
     '',
     'Learn · Build · Share',
   ].join('\n');
@@ -363,8 +357,8 @@ export function shortMenuText() {
     'منوی اصلی 🏠',
     '',
     'از دکمه‌های پایین صفحه انتخاب کن:',
-    '🚀 فرستادن ساخته · 🆘 پرسیدن سؤال',
-    '📚 قوانین · 🔗 لینک‌ها',
+    '🚀 فرستادن ساخته · 📦 ساخته‌های من',
+    '💬 پیام به عرفان · 📚 قوانین · 🔗 لینک‌ها',
   ].join('\n');
 }
 
@@ -374,7 +368,7 @@ export function rulesText() {
     '',
     '۱. احترام به همه؛ بحث درباره ایده و کد، نه آدم‌ها.',
     '۲. اسپم و تبلیغ ممنوع؛ لینک فقط وقتی به بحث کمک کند.',
-    '۳. سؤال را کامل بپرس: چه می‌خواستی، چه شد، چه خطایی گرفتی.',
+    '۳. سؤال یا حرفی داری، از دایرکت کانال به عرفان پیام بده؛ اینجا فقط ساخته فرستاده می‌شود.',
     '۴. ساخته دیگران را با اسم خودشان منتشر کن.',
     '۵. فایل و ابزار را مستقیم در کانال می‌گیری؛ از کسی پول یا اطلاعات شخصی نخواه.',
     '',
@@ -404,28 +398,65 @@ export function linksText(cfg) {
   ].join('\n');
 }
 
-export function submitPromptText(kind) {
-  const media = 'متن، عکس، فایل یا ویدیو قبول است؛ توضیح را روی همان عکس/فایل بنویس، یا اول رسانه را بفرست و بعد توضیحش را.';
-  if (kind === 'build') {
+export function submitPromptText() {
+  return [
+    'ساخته‌ت را بفرست 🚀',
+    '',
+    'این‌طوری بنویس:',
+    'نام ساخته',
+    'به چه دردی می‌خورد',
+    'لینک گیت‌هاب یا دمو',
+    '',
+    'مثال:',
+    'ابزار تست شبکه',
+    'سرعت و پینگ اتصال را از ترمینال نشان می‌دهد',
+    'github.com/you/net-tool',
+    '',
+    'متن، عکس، فایل یا ویدیو قبول است؛ توضیح را روی همان رسانه بنویس، یا اول رسانه را بفرست و بعد توضیحش را.',
+    'بعدش پیش‌نمایشش را می‌بینی و فقط با تأیید تو برای بررسی می‌رود.',
+  ].join('\n');
+}
+
+export function dmText() {
+  return [
+    'پیام به عرفان 💬',
+    '',
+    'سؤال، حرف یا پیشنهادی داری؟ از دایرکت کانال پیام بده؛ همان‌جا جواب می‌گیری.',
+    'این ربات فقط برای فرستادن ساخته است.',
+  ].join('\n');
+}
+
+// Preview: exactly the channel post, under a clear preview header.
+export function previewText(draft) {
+  return ['👀 پیش‌نمایش — هنوز فرستاده نشده', '', channelPostText(draft)].join('\n');
+}
+
+export const STATUS_FA = {
+  pending: '⏳ در بررسی',
+  published: '✅ منتشر شد',
+  rejected: '❌ رد شد',
+  withdrawn: '🗑 پس گرفته شد',
+};
+
+export function myBuildsText(rows, cfg) {
+  if (!rows.length) {
     return [
-      'ساخته‌ت را بفرست 🚀',
+      'ساخته‌های من 📦',
       '',
-      'بنویس: چه ساخته‌ای، به چه دردی می‌خورد، لینکش کجاست.',
-      media,
-      'بعد از تأیید، با اسم خودت در کانال منتشر می‌شود.',
-      '',
-      'برای لغو بنویس /cancel',
+      'هنوز ساخته‌ای نفرستاده‌ای.',
+      'از دکمه 🚀 فرستادن ساخته شروع کن.',
     ].join('\n');
   }
-  return [
-    'سؤالت را بفرست 🆘',
-    '',
-    'کامل بنویس: چه می‌خواستی، چه شد، چه خطایی گرفتی.',
-    media,
-    'عرفان یا خودش همین‌جا جوابت را می‌دهد، یا سؤالت را در گروه بحث و کمک می‌گذارد تا اعضا جواب بدهند.',
-    '',
-    'برای لغو بنویس /cancel',
-  ].join('\n');
+  const lines = ['ساخته‌های من 📦', ''];
+  for (const r of rows) {
+    lines.push(`${STATUS_FA[r.status] || r.status} — #${r.id} ${truncate(r.text, 80)}`);
+    const link = r.status === 'published' ? channelPostLink(cfg, r.channel_message_id) : null;
+    if (link) lines.push(link.replace('https://', ''));
+  }
+  if (rows.some((r) => r.status === 'pending')) {
+    lines.push('', 'ساخته در بررسی را می‌توانی با دکمه زیر پس بگیری.');
+  }
+  return lines.join('\n');
 }
 
 export function mediaReceivedText(mediaType) {
@@ -451,7 +482,7 @@ export function unsupportedMediaText() {
 // Full text, never truncated — flow.js splits it across messages
 // or into caption + continuation when Telegram limits require.
 export function controlSubmissionText(sub) {
-  const kind = SUBMISSION_KINDS[sub.kind] || SUBMISSION_KINDS.build;
+  const kind = SUBMISSION_KINDS.build;
   const media = sub.media_type || (sub.photo_file_id ? 'photo' : null);
   const lines = [
     `${kind.emoji} ${kind.label} جدید #${sub.id} — منتظر تصمیم تو`,
@@ -466,8 +497,7 @@ export function controlSubmissionText(sub) {
 }
 
 export function channelPostText(sub) {
-  const kind = SUBMISSION_KINDS[sub.kind] || SUBMISSION_KINDS.build;
-  return ['🚀 ساخته یکی از اعضا', '', sub.text, '', `از: ${authorCredit(sub)}`, '', kind.tag].join(
+  return ['🚀 ساخته یکی از اعضا', '', sub.text, '', `از: ${authorCredit(sub)}`, '', '#ساخته_من'].join(
     '\n',
   );
 }
@@ -558,8 +588,8 @@ export function statsText(stats) {
     `کاربران ربات: ${stats.users}`,
     `در صف بررسی: ${stats.pending}`,
     `منتشرشده: ${stats.published}`,
-    `سؤال جواب‌داده‌شده: ${stats.answered}`,
-    `رد/بسته‌شده: ${stats.rejected + stats.closed}`,
+    `ردشده: ${stats.rejected}`,
+    `پس‌گرفته‌شده: ${stats.withdrawn || 0}`,
     `اسپم حذف‌شده: ${stats.spam}`,
     `گزارش‌های اعضا: ${stats.reports}`,
     `ایده‌های ذخیره‌شده: ${stats.ideas}`,
@@ -568,12 +598,11 @@ export function statsText(stats) {
 }
 
 // The one dashboard message in «اتاق فرمان», edited in place.
-export function dashboardText({ pendingQuestions, pendingBuilds, spamToday, reportsToday, settings }) {
+export function dashboardText({ pendingBuilds, spamToday, reportsToday, settings }) {
   const on = (v) => (v ? 'روشن ✅' : 'خاموش ⛔');
   return [
     'اتاق فرمان 🎛️',
     '',
-    `🆘 سؤال در انتظار: ${pendingQuestions}`,
     `🚀 ساخته در انتظار: ${pendingBuilds}`,
     `🧹 اسپم ۲۴ ساعت گذشته: ${spamToday}`,
     `🚨 گزارش ۲۴ ساعت گذشته: ${reportsToday}`,
@@ -588,75 +617,42 @@ export function pendingText(rows) {
   if (!rows.length) return 'صف بررسی خالی است ✅\nاتاق فرمان تمیز است؛ کاری برای انجام نیست.';
   const lines = ['در صف بررسی ⏳', ''];
   for (const r of rows) {
-    const kind = SUBMISSION_KINDS[r.kind] || SUBMISSION_KINDS.build;
-    lines.push(`${kind.emoji} ${kind.label} از ${authorCredit(r)}: ${truncate(r.text, 80)}`);
+    lines.push(`🚀 ساخته از ${authorCredit(r)}: ${truncate(r.text, 80)}`);
   }
   lines.push('', 'دکمه هر مورد، کارتش را تازه می‌کند؛ کارت قبلی حذف می‌شود.');
   return lines.join('\n');
 }
 
 
-export function waitingReplyText(sub, mode) {
-  const kind = SUBMISSION_KINDS[sub.kind] || SUBMISSION_KINDS.build;
+export function waitingReplyText(sub) {
   return [
-    mode === 'answer' ? '✍️ جوابت را همین‌جا بفرست' : '✍️ پیامت به سازنده را همین‌جا بفرست',
+    '✍️ پیامت به سازنده را همین‌جا بفرست',
     '',
-    `${kind.emoji} ${kind.label} از ${authorCredit(sub)}: ${truncate(sub.text, 300)}`,
+    `🚀 ساخته از ${authorCredit(sub)}: ${truncate(sub.text, 300)}`,
     '',
     'پیام بعدی‌ات (متن، عکس، فایل یا ویدیو) خصوصی برایش فرستاده می‌شود.',
     'برای لغو: دکمه زیر یا /cancel',
   ].join('\n');
 }
 
-export function groupQuestionText(sub) {
-  return ['🆘 سؤال یکی از اعضا', '', sub.text, '', `از: ${authorCredit(sub)}`, '', '#کمک'].join(
-    '\n',
-  );
-}
-
-export function groupPostLink(cfg, messageId) {
-  if (!messageId) return null;
-  const base = String(cfg.groupUrl || '').replace(/\/$/, '');
-  return base ? `${base}/${messageId}` : null;
-}
-
-// Archive record per resolved item: EVERYTHING preserved — full
-// text, author, date, outcome, answer, link. The media itself is
-// resent by flow.js alongside this text. No buttons, ever.
+// Archive record per resolved build: EVERYTHING preserved — full
+// text, author, date, outcome, link. The media itself is resent
+// by flow.js alongside this text. No buttons, ever.
 export function archiveOutcomeText(sub, outcome, extra = {}) {
-  const who = authorCredit(sub);
   const media = sub.media_type || (sub.photo_file_id ? 'photo' : null);
-  const head = {
-    publishedBuild: '✅ ساخته منتشر شد #ساخته_من',
-    publishedQuestion: '📣 سؤال در بحث و کمک منتشر شد #کمک',
-    answered: '💬 سؤال جواب داده شد',
-    closed: '❌ سؤال بسته شد',
-    rejected: '❌ ساخته رد شد',
-  };
-  const title =
-    outcome === 'published'
-      ? sub.kind === 'build'
-        ? head.publishedBuild
-        : head.publishedQuestion
-      : head[outcome] || head.rejected;
-  const lines = [title, `از: ${who}`];
+  const title = outcome === 'published' ? '✅ ساخته منتشر شد #ساخته_من' : '❌ ساخته رد شد';
+  const lines = [title, `از: ${authorCredit(sub)}`];
   if (sub.created_at) lines.push(`تاریخ ارسال: ${formatDateFa(sub.created_at)}`);
   lines.push(`تاریخ تصمیم: ${formatDateFa(Date.now())}`);
   if (media) lines.push(`همراه: ${MEDIA_LABEL_FA[media] || media}`);
   lines.push('', sub.text);
-  if (outcome === 'answered') {
-    lines.push('', 'جواب عرفان:', extra.answer || '(جواب رسانه‌ای، بدون متن)');
-  }
-  if (extra.link) {
-    lines.push('', sub.kind === 'build' ? 'پست کانال:' : 'پست گروه:', extra.link.replace('https://', ''));
-  }
+  if (extra.link) lines.push('', 'پست کانال:', extra.link.replace('https://', ''));
   return lines.join('\n');
 }
 
-export function answerDeliveryText(sub, answer) {
-  const lines = ['💬 جواب سؤالت رسید', '', `سؤالت: ${sub.text}`];
-  if (answer) lines.push('', `جواب عرفان: ${answer}`);
-  return lines.join('\n');
+// Withdrawn builds leave a one-line archive record.
+export function withdrawnArchiveText(sub) {
+  return `🗑 ساخته #${sub.id} پس گرفته شد — از: ${authorCredit(sub)} — ${formatDateFa(Date.now())}`;
 }
 
 export function makerMessageText(sub, text) {

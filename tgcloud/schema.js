@@ -35,21 +35,21 @@ export const users = table('users', {
   last_seen: integer('last_seen'),
 });
 
-// Member builds/questions waiting for, or decided by, the owner.
+// Member builds waiting for, or decided by, the owner (build-only
+// since v3.3.0; legacy 'question' rows from v3.2 stay untouched as
+// history and are never read by the flow).
 // status: 'pending' (card sits in the control group) ->
-// 'published' (build to channel / question to discussion group),
-// 'answered' (owner answered the question privately), 'rejected'
-// (build) or 'closed' (question). The control card is deleted on
-// resolution; the archive keeps the full record (text + media).
-// Migration note (v3.1.0): `answer_text` is new — `tgcloud migrate`
-// adds the column; old 'approved' rows simply stay as history.
-// Migration note (v3.2.0): `media_type` + `media_file_id` are new
-// (nullable) — submissions may carry a photo, document or video.
-// `photo_file_id` stays for legacy rows and is still filled for
-// photos.
+// 'published' (build to channel), 'rejected', or 'withdrawn'
+// (member took it back from 📦 ساخته‌های من). The control card is
+// deleted on resolution; the archive keeps the full record.
+// Migration note (v3.1.0): `answer_text` was added for the removed
+// question feature; it stays unused. Migration note (v3.2.0):
+// `media_type` + `media_file_id` (nullable) — builds may carry a
+// photo, document or video. `photo_file_id` stays for legacy rows
+// and is still filled for photos. v3.3.0 adds no columns.
 export const submissions = table('submissions', {
   id: integer('id').primaryKey({ autoIncrement: true }),
-  // 'build' | 'question'
+  // 'build' (legacy rows may say 'question')
   kind: text('kind'),
   user_id: integer('user_id'),
   username: text('username'),

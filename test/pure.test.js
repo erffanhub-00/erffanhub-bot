@@ -12,8 +12,13 @@ import {
   submissionRateCheck,
   isDuplicatePending,
   startText,
+  channelDmUrl,
+  previewText,
+  myBuildsText,
+  ARCHIVE_SECTIONS,
   channelPostText,
   archiveOutcomeText,
+  withdrawnArchiveText,
   mediaOf,
   unsupportedMediaKind,
   splitText,
@@ -145,10 +150,8 @@ test('submission validation and rate limits', () => {
 
 test('texts are RTL-safe: hashtags at line ends, links on own lines', () => {
   const start = startText();
-  for (const tag of ['#یاد_بگیر', '#بساز', '#ابزار', '#کمک', '#ساخته_من']) {
-    const line = start.split('\n').find((l) => l.includes(tag));
-    assert.ok(line && line.trimEnd().endsWith(tag), `${tag} at line end`);
-  }
+  assert.ok(start.includes('دایرکت کانال'));
+  assert.ok(!start.includes('پرسیدن سؤال'));
   const post = channelPostText({
     kind: 'build',
     text: 'ابزار تست شبکه ساختم',
@@ -157,12 +160,15 @@ test('texts are RTL-safe: hashtags at line ends, links on own lines', () => {
   assert.ok(post.trimEnd().endsWith('#ساخته_من'));
   assert.ok(post.includes('@someone'));
   const archive = archiveOutcomeText(
-    { kind: 'question', text: 'چطور شروع کنم؟', username: 'someone' },
+    { kind: 'build', text: 'ابزار من', username: 'someone' },
     'published',
-    { link: 'https://t.me/erffanhub/123' },
+    { link: 'https://t.me/erffan_hub/123' },
   );
-  assert.ok(archive.includes('t.me/erffanhub/123'));
-  assert.ok(archive.includes('#کمک'));
+  assert.ok(archive.includes('t.me/erffan_hub/123'));
+  assert.ok(archive.includes('#ساخته_من'));
+  const preview = previewText({ text: 'ابزار من', username: 'someone' });
+  assert.ok(preview.includes('پیش‌نمایش'));
+  assert.ok(preview.trimEnd().endsWith('#ساخته_من'));
 });
 
 test('settings default ON, banned words fall back to defaults', () => {
@@ -202,34 +208,62 @@ test('splitText: Telegram-sized chunks, nothing lost', () => {
 });
 
 test('long submissions accepted up to a full Telegram message', () => {
-  assert.equal(validateSubmission('question', 'الف '.repeat(1000)).ok, true);
-  assert.equal(validateSubmission('question', 'x'.repeat(4097)).ok, false);
+  assert.equal(validateSubmission('build', 'الف '.repeat(1000)).ok, true);
+  assert.equal(validateSubmission('build', 'x'.repeat(4097)).ok, false);
+  // The question kind no longer exists.
+  assert.equal(validateSubmission('question', 'متن به اندازه کافی بلند است').ok, false);
 });
 
 test('dashboard text: pending counts, today counts, toggles', () => {
   const text = dashboardText({
-    pendingQuestions: 2,
     pendingBuilds: 1,
     spamToday: 3,
     reportsToday: 1,
     settings: { cleaner: true, antispam: false },
   });
-  assert.ok(text.includes('سؤال در انتظار: 2'));
+  assert.ok(!text.includes('سؤال در انتظار'));
   assert.ok(text.includes('ساخته در انتظار: 1'));
   assert.ok(text.includes('اسپم ۲۴ ساعت گذشته: 3'));
   assert.ok(text.includes('ضداسپم: خاموش'));
 });
 
-test('archive record preserves full text, author, date, answer and link', () => {
-  const long = 'متن کامل سؤال ' + 'ب'.repeat(2000);
+test('archive record preserves full text, author, date and link; withdrawn is one line', () => {
+  const long = 'متن کامل ساخته ' + 'ب'.repeat(2000);
   const record = archiveOutcomeText(
-    { kind: 'question', text: long, username: 'someone', created_at: Date.now(), media_type: 'photo' },
-    'answered',
-    { answer: 'جواب کامل ' + 'ج'.repeat(1500) },
+    { kind: 'build', text: long, username: 'someone', created_at: Date.now(), media_type: 'photo' },
+    'published',
+    { link: 'https://t.me/erffan_hub/9' },
   );
   assert.ok(record.includes(long));
-  assert.ok(record.includes('ج'.repeat(1500)));
   assert.ok(record.includes('@someone'));
   assert.ok(record.includes('تاریخ ارسال'));
   assert.ok(record.includes('همراه: عکس'));
+  assert.ok(record.includes('t.me/erffan_hub/9'));
+  const line = withdrawnArchiveText({ id: 3, username: 'someone' });
+  assert.ok(line.includes('پس گرفته شد'));
+  assert.ok(!line.includes('\n'));
+});
+
+test('channel DM URL derives from channel URL with fallback; no questions archive section', () => {
+  assert.equal(channelDmUrl(cfg), 'https://t.me/erffan_hub?direct');
+  assert.equal(
+    channelDmUrl({ channelUrl: 'https://t.me/other_channel/' }),
+    'https://t.me/other_channel?direct',
+  );
+  assert.equal(channelDmUrl({}), 'https://t.me/erffan_hub?direct');
+  assert.deepEqual(Object.keys(ARCHIVE_SECTIONS), ['builds', 'reports', 'stats']);
+});
+
+test('my builds text: statuses, published link, empty state', () => {
+  assert.ok(myBuildsText([], cfg).includes('هنوز ساخته‌ای نفرستاده‌ای'));
+  const text = myBuildsText(
+    [
+      { id: 2, status: 'published', text: 'دومی', channel_message_id: 55 },
+      { id: 1, status: 'pending', text: 'اولی' },
+    ],
+    cfg,
+  );
+  assert.ok(text.includes('✅ منتشر شد'));
+  assert.ok(text.includes('t.me/erffan_hub/55'));
+  assert.ok(text.includes('⏳ در بررسی'));
 });

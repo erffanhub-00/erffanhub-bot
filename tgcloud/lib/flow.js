@@ -2,33 +2,29 @@
 // so the whole logic is testable under plain Node with fakes.
 // Handlers only wire the real sdk.
 //
-// Message discipline (v3.2.0 — every place has its own section,
-// nothing stacks, nothing is resent or truncated):
-//   private -> ONE welcome on /start with a PERSISTENT reply
-//              keyboard at the bottom; it is never resent
-//              automatically. Sections (rules/links/prompts) are
-//              short messages edited in place; 🏠 بازگشت returns
-//              the same message to a SHORT menu. Notifications
-//              and confirmations are separate standalone messages
-//              with no buttons and no screen refresh after them —
-//              the persistent keyboard is always there.
-//              Intake accepts text / photo / document / video,
-//              with caption or media first + explanation after.
-//   control -> ONE dashboard message (counts, toggles, buttons)
-//              edited in place, never duplicated; one card per
-//              pending item below it. Media cards ARE the media
-//              message; long text splits into continuation
-//              messages with buttons on the last part; resolving
-//              deletes every part. Inbox-zero.
-//   archive -> RECORD ONLY, split into forum-topic sections
-//              (ساخته‌ها / سؤال‌ها / گزارش‌ها / آمار) when topics
-//              are available, else General with a section hashtag
-//              header. Full text + the media itself, no buttons.
+// Message discipline (v3.3.0 — BUILD-ONLY bot; the question
+// feature is removed, members use the channel Direct Messages):
+//   private -> ONE short welcome on /start with a PERSISTENT reply
+//              keyboard; never resent automatically. At most ONE
+//              live section message per user: opening a section
+//              edits/replaces the previous one (media preview
+//              included). Transient confirmations/errors carry
+//              ✖️ بستن and are deleted on the next interaction.
+//              Notifications are separate standalone messages
+//              with ✖️ بستن and no screen refresh after them.
+//              A build is collected, PREVIEWED exactly as it will
+//              appear, and only reaches control after ✅.
+//   control -> ONE dashboard message edited in place; one card
+//              per pending build below it. Media cards ARE the
+//              media message; long text splits into continuations
+//              with buttons on the last part; resolving deletes
+//              every part. Inbox-zero. Legacy question cards:
+//              a tap only deletes the card + toast.
+//   archive -> RECORD ONLY, forum-topic sections (ساخته‌ها /
+//              گزارش‌ها / آمار) when topics are available, else
+//              General with a section hashtag header. Full text
+//              + the media itself, no buttons.
 //   group   -> cleaner + anti-spam + /report (nothing else).
-//
-// Logic: a QUESTION is to be answered (privately by the owner, or
-// published to «بحث و کمک» for members), never "approved". A BUILD
-// is published to the channel, messaged about, or rejected.
 
 import {
   LIMITS,
@@ -49,22 +45,24 @@ import {
   parseCommand,
   parseSettings,
   parseBannedWords,
+  channelDmUrl,
   startText,
   shortMenuText,
   rulesText,
   linksText,
   submitPromptText,
+  dmText,
+  previewText,
+  myBuildsText,
   mediaReceivedText,
   unsupportedMediaText,
   controlSubmissionText,
   waitingReplyText,
   channelPostText,
   channelPostLink,
-  groupQuestionText,
-  groupPostLink,
   archiveOutcomeText,
+  withdrawnArchiveText,
   archiveReportText,
-  answerDeliveryText,
   makerMessageText,
   archiveSpamText,
   controlReportText,
@@ -80,6 +78,11 @@ import {
   MENU_BUTTONS,
   persistentKeyboard,
   backKeyboard,
+  closeKeyboard,
+  dmKeyboard,
+  promptKeyboard,
+  previewKeyboard,
+  myBuildsKeyboard,
   cardKeyboard,
   cancelReplyKeyboard,
   reportKeyboard,
@@ -190,39 +193,116 @@ export function createFlow({ api, store, cfg }) {
         ? { type: 'photo', file_id: sub.photo_file_id }
         : null;
 
-  // --- Private chat: welcome once, sections edited, keyboard stays ---
+  // --- Private chat: welcome once, ONE live section, transients ---
 
-  async function showSection(userId, text, keyboard = backKeyboard()) {
-    const key = `section:${userId}`;
-    const existing = Number(await store.getSetting(key)) || null;
-    if (existing && (await editBestEffort(userId, existing, text, { reply_markup: keyboard }))) {
-      return existing;
+  // Section state: JSON { ids: [...], media: bool }. Legacy plain
+  // message-id strings (v3.2) still parse as a single text section.
+  async function getSection(userId) {
+    const raw = await store.getSetting(`section:${userId}`);
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.ids)) {
+        return { ids: parsed.ids.map(Number).filter(Boolean), media: !!parsed.media };
+      }
+    } catch {
+      /* legacy plain id below */
     }
-    const sent = await send(userId, text, { reply_markup: keyboard });
-    if (sent?.message_id) await store.setSetting(key, String(sent.message_id));
-    return sent?.message_id ?? null;
+    const id = Number(raw);
+    return id ? { ids: [id], media: false } : null;
   }
 
+  const setSection = (userId, ids, media) =>
+    store.setSetting(`section:${userId}`, JSON.stringify({ ids, media: !!media }));
+
   async function clearSection(userId) {
-    const key = `section:${userId}`;
-    const existing = Number(await store.getSetting(key)) || null;
-    if (existing) await deleteBestEffort(userId, existing);
-    await store.deleteSetting(key);
+    const section = await getSection(userId);
+    if (section) {
+      for (const id of section.ids) await deleteBestEffort(userId, id);
+    }
+    await store.deleteSetting(`section:${userId}`);
+  }
+
+  // At most ONE live section message: a text section edits the
+  // previous text section in place; anything else (media preview,
+  // multi-part, edit failure) deletes the old parts first.
+  async function showSection(userId, text, keyboard = backKeyboard()) {
+    const section = await getSection(userId);
+    if (
+      section &&
+      !section.media &&
+      section.ids.length === 1 &&
+      text.length <= LIMITS.textMessageMax &&
+      (await editBestEffort(userId, section.ids[0], text, { reply_markup: keyboard }))
+    ) {
+      return section.ids[0];
+    }
+    await clearSection(userId);
+    const ids = await sendTextLong(userId, text, { reply_markup: keyboard });
+    if (ids.length) await setSection(userId, ids, false);
+    return ids[ids.length - 1] ?? null;
+  }
+
+  // Media section (the build preview): replaces whatever section
+  // was live, parts tracked together so replacement deletes all.
+  async function showMediaSection(userId, media, text, keyboard) {
+    await clearSection(userId);
+    const ids = await sendMediaWithText(userId, media, text, { reply_markup: keyboard });
+    if (ids.length) await setSection(userId, ids, !!media);
+    return ids[ids.length - 1] ?? null;
+  }
+
+  // Transient confirmations/errors: ✖️ بستن deletes immediately,
+  // and the next interaction deletes whatever is still around.
+  async function getTransients(userId) {
+    try {
+      const ids = JSON.parse((await store.getSetting(`transient:${userId}`)) || '[]');
+      return Array.isArray(ids) ? ids.map(Number).filter(Boolean) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async function clearTransients(userId, exceptId = null) {
+    const ids = await getTransients(userId);
+    for (const id of ids) {
+      if (id !== exceptId) await deleteBestEffort(userId, id);
+    }
+    await store.deleteSetting(`transient:${userId}`);
+  }
+
+  async function sendTransient(userId, text, media = null) {
+    await clearTransients(userId); // never stack confirmations
+    const ids = media
+      ? await sendMediaWithText(userId, media, text, { reply_markup: closeKeyboard() })
+      : await sendTextLong(userId, text, { reply_markup: closeKeyboard() });
+    if (ids.length) {
+      await store.setSetting(`transient:${userId}`, JSON.stringify(ids));
+    }
+    return ids;
   }
 
   // The ONLY place the welcome is sent: an explicit /start. It
   // carries the persistent keyboard; nothing ever resends it.
   async function showWelcome(userId) {
     await clearSection(userId);
+    await clearTransients(userId);
     await send(userId, startText(), { reply_markup: persistentKeyboard() });
   }
 
-  // Notifications/confirmations: separate standalone messages, no
-  // buttons, NO welcome or menu refresh after them.
+  // Notifications: separate standalone messages with ✖️ بستن, no
+  // screen refresh after them. They are the member's record, so
+  // they are NOT auto-deleted on the next interaction.
   async function notifyMember(userId, text, media = null) {
     try {
-      if (media) await sendMediaWithText(userId, media, text);
-      else await sendTextLong(userId, text);
+      const ids = media
+        ? await sendMediaWithText(userId, media, text, { reply_markup: closeKeyboard() })
+        : await sendTextLong(userId, text, { reply_markup: closeKeyboard() });
+      if (ids.length > 1) {
+        // ✖️ sits on the last part; remember the rest so closing
+        // deletes the whole notification, not just its tail.
+        await store.setSetting(`notice:${ids[ids.length - 1]}`, JSON.stringify(ids));
+      }
     } catch {
       // Member blocked the bot; nothing to do.
     }
@@ -349,7 +429,6 @@ export function createFlow({ api, store, cfg }) {
     if (view === 'settings') return showSettingsView();
     await showDashboardView(
       dashboardText({
-        pendingQuestions: pending.filter((s) => s.kind === 'question').length,
         pendingBuilds: pending.filter((s) => s.kind === 'build').length,
         spamToday: spamEvents.filter((e) => Number(e.created_at) >= dayAgo).length,
         reportsToday: reports.filter((r) => Number(r.created_at) >= dayAgo).length,
@@ -368,9 +447,8 @@ export function createFlow({ api, store, cfg }) {
       users: await store.countUsers(),
       pending: counts.pending || 0,
       published: counts.published || 0,
-      answered: counts.answered || 0,
       rejected: counts.rejected || 0,
-      closed: counts.closed || 0,
+      withdrawn: counts.withdrawn || 0,
       spam: await store.countEvents('spam'),
       reports: await store.countReports(),
       ideas: await store.countEvents('idea'),
@@ -395,7 +473,7 @@ export function createFlow({ api, store, cfg }) {
   }
 
   async function showPendingView() {
-    const rows = await store.listPendingSubmissions();
+    const rows = (await store.listPendingSubmissions()).filter((r) => r.kind === 'build');
     await showDashboardView(pendingText(rows), pendingKeyboard(rows), 'pending');
   }
 
@@ -440,23 +518,23 @@ export function createFlow({ api, store, cfg }) {
 
   // --- Submissions ---
 
-  async function createSubmission(from, kind, text, media) {
-    const valid = validateSubmission(kind, text);
+  async function createSubmission(from, text, media) {
+    const valid = validateSubmission('build', text);
     if (!valid.ok) return { error: valid.error, retry: !!valid.retry };
-    if (!cfg.controlId || (kind === 'build' && !cfg.channelId)) {
+    if (!cfg.controlId || !cfg.channelId) {
       return { error: 'ربات هنوز کامل وصل نشده؛ کمی بعد دوباره تلاش کن.' };
     }
     // The owner tests his own bot: rate limits never block him.
     if (!isOwner(from.id)) {
-      const mine = await store.listSubmissionsByUser(from.id);
-      const rate = submissionRateCheck(mine, Date.now());
-      if (!rate.ok) return { error: rate.error };
+      const mine = (await store.listSubmissionsByUser(from.id)).filter((r) => r.kind === 'build');
       if (isDuplicatePending(mine, valid.text)) {
         return { error: 'همین متن را قبلاً فرستاده‌ای و در صف بررسی است.' };
       }
+      const rate = submissionRateCheck(mine, Date.now());
+      if (!rate.ok) return { error: rate.error };
     }
     const sub = await store.insertSubmission({
-      kind,
+      kind: 'build',
       user_id: Number(from.id),
       username: from.username || null,
       display_name: displayName(from),
@@ -478,12 +556,7 @@ export function createFlow({ api, store, cfg }) {
 
   async function resolveSubmission(sub, status, patch, record) {
     await store.updateSubmission(sub.id, { status, decided_at: Date.now(), ...patch });
-    await archiveRecord(
-      record.section,
-      record.archiveText,
-      subMedia(sub),
-      record.extraArchiveMedia || null,
-    );
+    await archiveRecord(record.section, record.archiveText, subMedia(sub));
     if (record.notifyText || record.notifyMedia) {
       await notifyMember(sub.user_id, record.notifyText || '', record.notifyMedia || null);
     }
@@ -502,27 +575,6 @@ export function createFlow({ api, store, cfg }) {
     });
   }
 
-  async function publishQuestionToGroup(sub) {
-    if (!cfg.groupId) return { error: 'گروه بحث و کمک وصل نیست.' };
-    const ids = await sendMediaWithText(cfg.groupId, subMedia(sub), groupQuestionText(sub));
-    const messageId = ids[0] ?? null;
-    const link = groupPostLink(cfg, messageId);
-    return resolveSubmission(sub, 'published', { channel_message_id: messageId }, {
-      section: 'questions',
-      archiveText: archiveOutcomeText(sub, 'published', { link }),
-      notifyText: link
-        ? `سؤالت در گروه بحث و کمک منتشر شد 📣\nجواب‌ها را آنجا ببین:\n${link.replace('https://', '')}`
-        : 'سؤالت در گروه بحث و کمک منتشر شد 📣 جواب‌ها را آنجا ببین.',
-    });
-  }
-
-  const closeQuestion = (sub) =>
-    resolveSubmission(sub, 'closed', {}, {
-      section: 'questions',
-      archiveText: archiveOutcomeText(sub, 'closed'),
-      notifyText: 'سؤالت بسته شد 🙏 اگر هنوز جواب نگرفتی، کامل‌ترش کن و دوباره بپرس.',
-    });
-
   const rejectBuild = (sub) =>
     resolveSubmission(sub, 'rejected', {}, {
       section: 'builds',
@@ -530,7 +582,7 @@ export function createFlow({ api, store, cfg }) {
       notifyText: 'ممنون که فرستادی 🙏 این بار منتشر نشد؛ اگر خواستی، کامل‌ترش کن و دوباره بفرست.',
     });
 
-  // --- Owner reply capture (answer / message maker, media allowed) ---
+  // --- Owner reply capture (message to maker, media allowed) ---
   // Persisted in settings so it survives restarts and deploys.
   const AWAITING_KEY = 'awaiting_reply';
 
@@ -542,10 +594,10 @@ export function createFlow({ api, store, cfg }) {
     }
   }
 
-  async function showWaiting(sub, mode, prefix = '') {
+  async function showWaiting(sub, prefix = '') {
     const parts = await cardParts(sub);
     const buttonId = parts[parts.length - 1];
-    const text = prefix + waitingReplyText(sub, mode);
+    const text = prefix + waitingReplyText(sub);
     const extra = { reply_markup: cancelReplyKeyboard() };
     const media = subMedia(sub);
     const edited =
@@ -555,9 +607,9 @@ export function createFlow({ api, store, cfg }) {
     if (!edited) await showDashboardView(text, cancelReplyKeyboard());
   }
 
-  async function startReplyCapture(sub, mode) {
-    await store.setSetting(AWAITING_KEY, JSON.stringify({ subId: sub.id, mode }));
-    await showWaiting(sub, mode);
+  async function startReplyCapture(sub) {
+    await store.setSetting(AWAITING_KEY, JSON.stringify({ subId: sub.id, mode: 'message' }));
+    await showWaiting(sub);
   }
 
   async function cancelReplyCapture() {
@@ -565,7 +617,11 @@ export function createFlow({ api, store, cfg }) {
     await store.deleteSetting(AWAITING_KEY);
     if (!awaiting) return false;
     const sub = await store.getSubmission(awaiting.subId);
-    if (sub && sub.status === 'pending') await sendControlCard(sub); // full card restored
+    if (sub && sub.status === 'pending' && sub.kind === 'build') {
+      await sendControlCard(sub); // full card restored
+    } else if (sub) {
+      await deleteCard(sub); // legacy question card never comes back
+    }
     await refreshDashboard();
     return true;
   }
@@ -578,39 +634,31 @@ export function createFlow({ api, store, cfg }) {
     const media = mediaOf(message);
     const text = messageText(message);
     await deleteBestEffort(message.chat.id, message.message_id);
-    if (!sub || sub.status !== 'pending') {
+    if (!sub || sub.status !== 'pending' || sub.kind !== 'build') {
+      // Legacy question awaiting state: drop it and the old card.
       await store.deleteSetting(AWAITING_KEY);
+      if (sub) await deleteCard(sub);
       return true;
     }
     if (unsupportedMediaKind(message) || (!text && !media)) {
       // Keep waiting; tell the owner what is accepted.
-      await showWaiting(sub, awaiting.mode, `${unsupportedMediaText()}\n\n`);
+      await showWaiting(sub, `${unsupportedMediaText()}\n\n`);
       return true;
     }
     await store.deleteSetting(AWAITING_KEY);
 
-    if (awaiting.mode === 'answer') {
-      await resolveSubmission(sub, 'answered', { answer_text: text || null }, {
-        section: 'questions',
-        archiveText: archiveOutcomeText(sub, 'answered', { answer: text }),
-        extraArchiveMedia: media ? { ...media, caption: 'جواب عرفان 👆' } : null,
-        notifyText: answerDeliveryText(sub, text),
-        notifyMedia: media,
-      });
-    } else {
-      // Message to the maker: build stays pending, card restored.
-      await notifyMember(sub.user_id, makerMessageText(sub, text), media);
-      await archiveRecord(
-        'builds',
-        [
-          `✍️ پیام به سازنده فرستاده شد — به: ${authorCredit(sub)}`,
-          '',
-          text || '(پیام رسانه‌ای، بدون متن)',
-        ].join('\n'),
-        media,
-      );
-      await sendControlCard(sub);
-    }
+    // Message to the maker: build stays pending, card restored.
+    await notifyMember(sub.user_id, makerMessageText(sub, text), media);
+    await archiveRecord(
+      'builds',
+      [
+        `✍️ پیام به سازنده فرستاده شد — به: ${authorCredit(sub)}`,
+        '',
+        text || '(پیام رسانه‌ای، بدون متن)',
+      ].join('\n'),
+      media,
+    );
+    await sendControlCard(sub);
     return true;
   }
 
@@ -801,22 +849,27 @@ export function createFlow({ api, store, cfg }) {
     }
   }
 
-  // --- Private chat ---
+  // --- Private chat: build intake with preview gate ---
 
-  // Intake state: JSON { kind, media_type, media_file_id } — media
-  // sent without a caption waits here for the explanation text.
-  // Legacy plain 'build'/'question' strings still parse.
+  // Intake state: JSON { stage: 'collect'|'preview', text?,
+  // media_type?, media_file_id? }. Media without a caption waits
+  // in 'collect' for the explanation; a complete draft waits in
+  // 'preview' and reaches control only after ✅. Legacy v3.2
+  // question intake is dropped (questions go to channel DM).
   async function getIntake(userId) {
     const raw = await store.getSetting(`pending_submission:${userId}`);
     if (!raw) return null;
     try {
       const parsed = JSON.parse(raw);
-      if (parsed && (parsed.kind === 'build' || parsed.kind === 'question')) return parsed;
+      if (parsed && (parsed.stage === 'collect' || parsed.stage === 'preview')) return parsed;
+      if (parsed && parsed.kind === 'build') {
+        return { stage: 'collect', media_type: parsed.media_type, media_file_id: parsed.media_file_id };
+      }
     } catch {
       /* legacy plain string below */
     }
-    if (raw === 'build' || raw === 'question') return { kind: raw };
-    await store.deleteSetting(`pending_submission:${userId}`); // stale
+    if (raw === 'build') return { stage: 'collect' };
+    await store.deleteSetting(`pending_submission:${userId}`); // stale / legacy question
     return null;
   }
 
@@ -824,9 +877,98 @@ export function createFlow({ api, store, cfg }) {
     store.setSetting(`pending_submission:${userId}`, JSON.stringify(intake));
   const clearIntake = (userId) => store.deleteSetting(`pending_submission:${userId}`);
 
-  async function startIntake(userId, kind) {
-    await setIntake(userId, { kind });
-    return showSection(userId, submitPromptText(kind));
+  // Rate pre-check so a blocked member never fills a form for
+  // nothing. Owner exempt. Returns an error string or null.
+  async function intakeBlockReason(userId) {
+    if (isOwner(userId)) return null;
+    const mine = (await store.listSubmissionsByUser(userId)).filter((r) => r.kind === 'build');
+    const rate = submissionRateCheck(mine, Date.now());
+    return rate.ok ? null : rate.error;
+  }
+
+  async function startIntake(from) {
+    const blocked = await intakeBlockReason(from.id);
+    if (blocked) {
+      await clearIntake(from.id);
+      return showSection(
+        from.id,
+        `${blocked}\n\nدر 📦 ساخته‌های من می‌توانی وضعیتش را ببینی یا پسش بگیری.`,
+        myBuildsKeyboard([]),
+      );
+    }
+    await setIntake(from.id, { stage: 'collect' });
+    return showSection(from.id, submitPromptText(), promptKeyboard());
+  }
+
+  async function showDmSection(userId) {
+    return showSection(userId, dmText(), dmKeyboard(channelDmUrl(cfg)));
+  }
+
+  async function myBuildRows(userId) {
+    const rows = (await store.listSubmissionsByUser(userId))
+      .filter((r) => r.kind === 'build')
+      .sort((x, y) => Number(y.created_at || 0) - Number(x.created_at || 0));
+    return rows.slice(0, 10);
+  }
+
+  async function showMyBuilds(userId) {
+    const rows = await myBuildRows(userId);
+    return showSection(userId, myBuildsText(rows, cfg), myBuildsKeyboard(rows));
+  }
+
+  async function showPreview(from, draft) {
+    const media =
+      draft.media_type && draft.media_file_id
+        ? { type: draft.media_type, file_id: draft.media_file_id }
+        : null;
+    const text = previewText({
+      text: draft.text,
+      username: from.username || null,
+      display_name: displayName(from),
+    });
+    if (media) return showMediaSection(from.id, media, text, previewKeyboard());
+    return showSection(from.id, text, previewKeyboard());
+  }
+
+  // ✅ on the preview: save, card to control, preview message
+  // becomes the short transient confirmation.
+  async function confirmPreview(from) {
+    const intake = await getIntake(from.id);
+    if (!intake || intake.stage !== 'preview' || !intake.text) {
+      return { error: 'پیش‌نمایشی برای ارسال نیست.' };
+    }
+    const media =
+      intake.media_type && intake.media_file_id
+        ? { type: intake.media_type, file_id: intake.media_file_id }
+        : null;
+    const result = await createSubmission(from, intake.text, media);
+    await clearIntake(from.id);
+    if (result.error) {
+      // Blocked: reason on the prompt screen, intake cleared.
+      await showSection(from.id, `${result.error}\n\n${submitPromptText()}`, promptKeyboard());
+      return { error: result.error };
+    }
+    const confirmation =
+      'ساخته‌ت رسید ✅ در صف بررسی است؛ نتیجه همین‌جا خبر داده می‌شود.\nدر 📦 ساخته‌های من می‌توانی پیگیری یا پسش بگیری.';
+    const section = await getSection(from.id);
+    if (section && !section.media && section.ids.length === 1) {
+      const edited = await editBestEffort(from.id, section.ids[0], confirmation, {
+        reply_markup: closeKeyboard(),
+      });
+      if (edited) {
+        await store.deleteSetting(`section:${from.id}`);
+        await store.setSetting(`transient:${from.id}`, JSON.stringify(section.ids));
+        return { ok: true };
+      }
+    }
+    await clearSection(from.id);
+    await sendTransient(from.id, confirmation);
+    return { ok: true };
+  }
+
+  async function cancelIntakeToMenu(userId) {
+    await clearIntake(userId);
+    return showSection(userId, shortMenuText());
   }
 
   async function handlePrivateMessage(message) {
@@ -836,14 +978,18 @@ export function createFlow({ api, store, cfg }) {
     const text = messageText(message);
     const media = mediaOf(message);
     const parsed = parseCommand(text);
-    // The member's own command/tap/submission messages never stack.
+    // The member's own command/tap/submission messages never stack,
+    // and yesterday's transient confirmation dies on this interaction.
     await deleteBestEffort(chatId, message.message_id);
+    await clearTransients(from.id);
 
     // Persistent-keyboard taps arrive as plain text with the label.
     const menuAction = Object.entries(MENU_BUTTONS).find(([, label]) => label === text)?.[0];
     if (menuAction && !media) {
+      if (menuAction === 'build') return startIntake(from);
       await clearIntake(from.id);
-      if (menuAction === 'build' || menuAction === 'question') return startIntake(from.id, menuAction);
+      if (menuAction === 'mine') return showMyBuilds(from.id);
+      if (menuAction === 'dm') return showDmSection(from.id);
       if (menuAction === 'rules') return showSection(from.id, rulesText());
       return showSection(from.id, linksText(cfg));
     }
@@ -854,25 +1000,18 @@ export function createFlow({ api, store, cfg }) {
         await clearIntake(from.id);
         return showWelcome(from.id);
       }
-      if (command === '/help') {
+      if (command === '/build') return startIntake(from);
+      if (command === '/question') {
+        // Legacy entry: questions live in the channel DM now.
         await clearIntake(from.id);
-        return showSection(from.id, shortMenuText());
+        return showDmSection(from.id);
       }
-      if (command === '/rules') {
-        await clearIntake(from.id);
-        return showSection(from.id, rulesText());
-      }
-      if (command === '/links') {
-        await clearIntake(from.id);
-        return showSection(from.id, linksText(cfg));
-      }
-      if (command === '/build' || command === '/question') {
-        return startIntake(from.id, command === '/build' ? 'build' : 'question');
-      }
-      if (command === '/cancel') {
-        await clearIntake(from.id);
-        return showSection(from.id, shortMenuText());
-      }
+      await clearIntake(from.id);
+      if (command === '/help') return showSection(from.id, shortMenuText());
+      if (command === '/rules') return showSection(from.id, rulesText());
+      if (command === '/links') return showSection(from.id, linksText(cfg));
+      if (command === '/mine') return showMyBuilds(from.id);
+      if (command === '/cancel') return showSection(from.id, shortMenuText());
       if (command === '/idea' && isOwner(from.id)) {
         const idea = args.join(' ').trim();
         if (!idea) return showSection(from.id, 'بنویس: /idea متن ایده');
@@ -883,46 +1022,56 @@ export function createFlow({ api, store, cfg }) {
     }
 
     const intake = await getIntake(from.id);
-    if (!intake) {
-      // No intake open: point at the persistent keyboard, short.
+    if (!intake || intake.stage !== 'collect') {
+      // No collection open (a stray preview draft is dropped):
+      // point at the persistent keyboard, short.
+      await clearIntake(from.id);
       return showSection(from.id, shortMenuText());
     }
 
     if (unsupportedMediaKind(message)) {
-      return showSection(from.id, unsupportedMediaText()); // intake stays open
+      // Transient error; the prompt section and intake stay open.
+      return sendTransient(from.id, unsupportedMediaText());
     }
 
     if (media && !text) {
       // Media first, explanation next: hold it in the intake state.
-      await setIntake(from.id, { kind: intake.kind, media_type: media.type, media_file_id: media.file_id });
-      return showSection(from.id, mediaReceivedText(media.type));
+      await setIntake(from.id, {
+        stage: 'collect',
+        media_type: media.type,
+        media_file_id: media.file_id,
+      });
+      return showSection(from.id, mediaReceivedText(media.type), promptKeyboard());
     }
 
     const heldMedia =
       intake.media_type && intake.media_file_id
         ? { type: intake.media_type, file_id: intake.media_file_id }
         : null;
-    const result = await createSubmission(from, intake.kind, text, media || heldMedia);
-    if (result.error) {
-      if (result.retry) {
-        // Fixable input: stay in intake (held media kept), same
-        // section shows the error and the prompt again.
-        return showSection(from.id, `${result.error}\n\n${submitPromptText(intake.kind)}`);
-      }
-      // Blocked: clear intake so the next message is not trapped
-      // retrying the same failing submission forever.
-      await clearIntake(from.id);
-      return showSection(from.id, result.error);
+    const valid = validateSubmission('build', text);
+    if (!valid.ok) {
+      // Fixable input: transient error, intake (and held media) stay.
+      return sendTransient(from.id, valid.error);
     }
-    await clearIntake(from.id);
-    await clearSection(from.id); // prompt done its job
-    // One short separate confirmation; no welcome/menu resend.
-    await notifyMember(
-      from.id,
-      intake.kind === 'question'
-        ? 'سؤالت رسید ✅ عرفان یا همین‌جا جوابت را می‌دهد، یا در گروه بحث و کمک منتشرش می‌کند تا اعضا جواب بدهند.'
-        : 'ساخته‌ت رسید ✅ بعد از بررسی، نتیجه همین‌جا بهت خبر داده می‌شود.',
-    );
+    if (!isOwner(from.id)) {
+      const mine = (await store.listSubmissionsByUser(from.id)).filter((r) => r.kind === 'build');
+      if (isDuplicatePending(mine, valid.text)) {
+        await clearIntake(from.id);
+        return showSection(
+          from.id,
+          `همین متن را قبلاً فرستاده‌ای و در صف بررسی است.\n\n${submitPromptText()}`,
+          promptKeyboard(),
+        );
+      }
+    }
+    const draft = {
+      stage: 'preview',
+      text: valid.text,
+      media_type: (media || heldMedia)?.type || null,
+      media_file_id: (media || heldMedia)?.file_id || null,
+    };
+    await setIntake(from.id, draft);
+    return showPreview(from, draft);
   }
 
   // --- Entry points ---
@@ -957,6 +1106,15 @@ export function createFlow({ api, store, cfg }) {
     if (role === 'private') return handlePrivateMessage(message);
   }
 
+  // Legacy question card tap: delete the card, toast, touch
+  // nothing else (old question rows stay as history).
+  async function dropLegacyQuestionCard(sub, messageId) {
+    if (sub) await deleteCard(sub);
+    else await deleteBestEffort(cfg.controlId, messageId);
+    await refreshDashboard();
+    return 'بخش سؤال حذف شده؛ از دایرکت کانال پیام بده 💬';
+  }
+
   async function handleCallback(query) {
     const data = String(query?.data || '');
     const from = query?.from || {};
@@ -966,22 +1124,75 @@ export function createFlow({ api, store, cfg }) {
     let answer = '';
 
     try {
-      if (data === 'nav:home' || data === 'nav:rules' || data === 'nav:links' || data === 'sub:build' || data === 'sub:question') {
+      const privateActions = [
+        'nav:home', 'nav:rules', 'nav:links', 'nav:dm', 'sub:build',
+        'sub:cancel', 'preview:send', 'preview:restart', 'preview:cancel',
+        'mine:refresh', 'close:msg',
+      ];
+      if (
+        role === 'private' &&
+        String(chatId) === String(from.id) &&
+        (privateActions.includes(data) || data.startsWith('withdraw:'))
+      ) {
         await store.trackUser(from);
-        // This very message is the section screen; edit it in place.
-        if (messageId) await store.setSetting(`section:${from.id}`, String(messageId));
-        if (data === 'nav:home') {
-          await clearIntake(from.id);
-          await showSection(from.id, shortMenuText());
-        } else if (data === 'nav:rules') {
-          await clearIntake(from.id);
-          await showSection(from.id, rulesText());
-        } else if (data === 'nav:links') {
-          await clearIntake(from.id);
-          await showSection(from.id, linksText(cfg));
+        if (data === 'close:msg') {
+          const transients = await getTransients(from.id);
+          if (transients.includes(messageId)) {
+            await clearTransients(from.id); // whole transient, all parts
+          } else {
+            await deleteBestEffort(chatId, messageId);
+            try {
+              const parts = JSON.parse((await store.getSetting(`notice:${messageId}`)) || '[]');
+              for (const id of parts) await deleteBestEffort(chatId, id);
+            } catch {
+              /* single-part notification already deleted */
+            }
+            await store.deleteSetting(`notice:${messageId}`);
+          }
         } else {
-          await startIntake(from.id, data.split(':')[1]);
+          // Any other interaction retires transient messages.
+          await clearTransients(from.id);
+          if (data === 'preview:send') {
+            const result = await confirmPreview(from);
+            answer = result.error || 'برای بررسی فرستاده شد ✅';
+          } else if (data === 'preview:restart') {
+            await setIntake(from.id, { stage: 'collect' });
+            await showSection(from.id, submitPromptText(), promptKeyboard());
+          } else if (data === 'preview:cancel' || data === 'sub:cancel') {
+            await cancelIntakeToMenu(from.id);
+            answer = 'لغو شد ❌';
+          } else if (data === 'sub:build') {
+            await startIntake(from);
+          } else if (data === 'mine:refresh') {
+            await clearIntake(from.id);
+            await showMyBuilds(from.id);
+          } else if (data.startsWith('withdraw:')) {
+            const sub = await store.getSubmission(Number(data.split(':')[1]));
+            if (!sub || sub.kind !== 'build' || String(sub.user_id) !== String(from.id)) {
+              answer = 'این ساخته پیدا نشد.';
+            } else if (sub.status !== 'pending') {
+              answer = 'دیگر در صف بررسی نیست.';
+            } else {
+              await store.updateSubmission(sub.id, { status: 'withdrawn', decided_at: Date.now() });
+              await deleteCard(sub);
+              await archiveRecord('builds', withdrawnArchiveText(sub));
+              await refreshDashboard();
+              answer = 'پس گرفته شد 🗑';
+            }
+            await showMyBuilds(from.id);
+          } else {
+            await clearIntake(from.id);
+            if (data === 'nav:home') await showSection(from.id, shortMenuText());
+            else if (data === 'nav:rules') await showSection(from.id, rulesText());
+            else if (data === 'nav:links') await showSection(from.id, linksText(cfg));
+            else if (data === 'nav:dm') await showDmSection(from.id);
+          }
         }
+      } else if (data === 'sub:question') {
+        // Legacy inline entry: questions live in the channel DM.
+        await store.trackUser(from);
+        await clearIntake(from.id);
+        await showDmSection(from.id);
       } else if (role === 'control' && isOwner(from.id)) {
         const [action, rawId] = data.split(':');
         const id = Number(rawId);
@@ -993,26 +1204,24 @@ export function createFlow({ api, store, cfg }) {
           await showStatsView();
         } else if (data === 'dash:settings') {
           await showSettingsView();
-        } else if (['qans', 'bmsg'].includes(action)) {
+        } else if (['qans', 'qpub', 'qclose'].includes(action)) {
+          answer = await dropLegacyQuestionCard(await store.getSubmission(id), messageId);
+        } else if (action === 'bmsg') {
           const sub = await store.getSubmission(id);
           if (!sub || sub.status !== 'pending') answer = 'این مورد دیگر در صف نیست.';
+          else if (sub.kind !== 'build') answer = await dropLegacyQuestionCard(sub, messageId);
           else {
-            await startReplyCapture(sub, action === 'qans' ? 'answer' : 'message');
-            answer = action === 'qans' ? 'جوابت را در اتاق فرمان بفرست ✍️' : 'پیامت را در اتاق فرمان بفرست ✍️';
+            await startReplyCapture(sub);
+            answer = 'پیامت را در اتاق فرمان بفرست ✍️';
           }
         } else if (action === 'cancelreply') {
           answer = (await cancelReplyCapture()) ? 'لغو شد ↩️' : 'چیزی برای لغو نیست.';
-        } else if (['qpub', 'qclose', 'bpub', 'brej', 'ok', 'no'].includes(action)) {
+        } else if (['bpub', 'brej', 'ok', 'no'].includes(action)) {
           const sub = await store.getSubmission(id);
           if (!sub) answer = 'این مورد پیدا نشد.';
+          else if (sub.kind !== 'build') answer = await dropLegacyQuestionCard(sub, messageId);
           else if (sub.status !== 'pending') answer = 'قبلاً درباره‌اش تصمیم گرفته شده.';
-          else if (action === 'qpub' || (action === 'ok' && sub.kind === 'question')) {
-            const r = await publishQuestionToGroup(sub);
-            answer = r.error || 'در بحث و کمک منتشر شد 📣';
-          } else if (action === 'qclose' || (action === 'no' && sub.kind === 'question')) {
-            await closeQuestion(sub);
-            answer = 'بسته شد ❌';
-          } else if (action === 'bpub' || action === 'ok') {
+          else if (action === 'bpub' || action === 'ok') {
             await publishBuild(sub);
             answer = 'در کانال منتشر شد ✅';
           } else {
@@ -1030,7 +1239,9 @@ export function createFlow({ api, store, cfg }) {
           answer = 'بن شد 🚫';
         } else if (action === 'resend') {
           const sub = await store.getSubmission(id);
-          if (sub && sub.status === 'pending') {
+          if (sub && sub.kind !== 'build') {
+            answer = await dropLegacyQuestionCard(sub, messageId);
+          } else if (sub && sub.status === 'pending') {
             await sendControlCard(sub); // deletes the old card parts first
             answer = 'کارت تازه شد 🔁';
           } else answer = 'این مورد دیگر در صف نیست.';

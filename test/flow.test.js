@@ -129,8 +129,10 @@ function makeWorld({ forum = true } = {}) {
       return submissions.filter((s) => s.status === 'pending');
     },
     async countSubmissionsByStatus() {
-      const out = { pending: 0, published: 0, answered: 0, rejected: 0, closed: 0 };
-      for (const s of submissions) out[s.status] += 1;
+      const out = { pending: 0, published: 0, rejected: 0, withdrawn: 0 };
+      for (const s of submissions) {
+        if (s.kind === 'build' && out[s.status] !== undefined) out[s.status] += 1;
+      }
       return out;
     },
     async insertReport(report) {
@@ -200,7 +202,10 @@ const callback = (from, chatId, data, messageId = 100) => ({
   id: 'cb1',
   from,
   data,
-  message: { message_id: messageId, chat: { id: chatId, type: 'supergroup' } },
+  message: {
+    message_id: messageId,
+    chat: { id: chatId, type: chatId > 0 ? 'private' : 'supergroup' },
+  },
 });
 
 const buttonsOf = (m) => (m?.reply_markup?.inline_keyboard || []).flat().map((b) => b.callback_data);
@@ -212,78 +217,134 @@ const dashboardOf = (w) => w.to(cfg.controlId)[0];
 const welcomeCount = (w, userId = member.id) =>
   w.to(userId).filter((m) => (m.text || '').includes('خوش اومدی')).length;
 
-// v3.2.0: notifications are separate standalone messages with no
-// buttons, and NOTHING (welcome/menu) is resent after them.
+// v3.3.0: notifications are separate standalone messages with
+// only ✖️ بستن, and NOTHING (welcome/menu) is resent after them.
 function assertSeparateNotification(w, needle, userId = member.id) {
   const msgs = w.to(userId);
   const note = msgs.find((m) => (m.text || m.caption || '').includes(needle));
   assert.ok(note, `notification containing ${needle}`);
-  assert.equal(note.reply_markup, undefined);
+  assert.deepEqual(buttonsOf(note), ['close:msg']);
   assert.ok(!w.edited.some((e) => e.message_id === note.message_id));
   const after = msgs.slice(msgs.indexOf(note) + 1);
   assert.ok(!after.some((m) => (m.text || '').includes('خوش اومدی')), 'no welcome resend');
   return note;
 }
 
-async function submitBuild(w, from = member, text = 'یک ابزار تست شبکه ساختم، لینکش در گیت‌هاب من است') {
+// Collect -> preview (nothing saved, nothing in control yet).
+async function toPreview(w, from = member, text = 'یک ابزار تست شبکه ساختم، لینکش در گیت‌هاب من است') {
   await w.flow.handleMessage(privateMsg(from, '/build'));
   await w.flow.handleMessage(privateMsg(from, text));
+  return w.to(from.id).at(-1);
+}
+
+async function confirmPreview(w, from = member) {
+  const preview = w.to(from.id).at(-1);
+  await w.flow.handleCallback(callback(from, from.id, 'preview:send', preview.message_id));
   return w.submissions[w.submissions.length - 1];
 }
 
-async function submitQuestion(w, from = member, text = 'چطور روی اومارچی کیبورد فارسی را فعال کنم؟') {
-  await w.flow.handleMessage(privateMsg(from, '/question'));
-  await w.flow.handleMessage(privateMsg(from, text));
-  return w.submissions[w.submissions.length - 1];
+async function submitBuild(w, from = member, text) {
+  await toPreview(w, from, text);
+  return confirmPreview(w, from);
 }
 
-test('/start: ONE welcome with persistent reply keyboard, five shelves', async () => {
+test('/start: ONE short welcome, persistent build-only keyboard, no question entry', async () => {
   const w = makeWorld();
   await w.flow.handleMessage(privateMsg(member, '/start'));
   const msgs = w.to(member.id);
   assert.equal(msgs.length, 1);
   const welcome = msgs[0];
-  for (const tag of ['#یاد_بگیر', '#بساز', '#ابزار', '#کمک', '#ساخته_من']) {
-    assert.ok(welcome.text.includes(tag));
-  }
+  assert.ok(welcome.text.includes('دایرکت کانال'));
+  assert.ok(!welcome.text.includes('پرسیدن سؤال'));
   const kb = welcome.reply_markup;
   assert.equal(kb.resize_keyboard, true);
   assert.equal(kb.is_persistent, true);
   assert.deepEqual(
     kb.keyboard.flat().map((b) => b.text),
-    [MENU_BUTTONS.build, MENU_BUTTONS.question, MENU_BUTTONS.rules, MENU_BUTTONS.links],
+    [MENU_BUTTONS.build, MENU_BUTTONS.mine, MENU_BUTTONS.dm, MENU_BUTTONS.rules, MENU_BUTTONS.links],
   );
+  assert.ok(!JSON.stringify(kb).includes('سؤال'));
 });
 
-test('persistent keyboard taps open sections; welcome never resent after submit + answer', async () => {
+test('taps: DM section with channel-direct URL, mine empty state, one section only', async () => {
+  const w = makeWorld();
+  await w.flow.handleMessage(privateMsg(member, '/start'));
+  await w.flow.handleMessage(privateMsg(member, MENU_BUTTONS.dm, { message_id: 11 }));
+  assert.ok(w.deleted.some((d) => d.chat_id === member.id && d.message_id === 11));
+  const section = w.to(member.id)[1];
+  assert.ok(section.text.includes('دایرکت کانال'));
+  const urlBtn = section.reply_markup.inline_keyboard.flat().find((b) => b.url);
+  assert.equal(urlBtn.url, 'https://t.me/erffan_hub?direct');
+
+  await w.flow.handleMessage(privateMsg(member, MENU_BUTTONS.mine, { message_id: 12 }));
+  assert.equal(w.to(member.id).length, 2); // same section edited
+  assert.ok(section.text.includes('هنوز ساخته‌ای نفرستاده‌ای'));
+
+  // Legacy /question entry redirects to DM, opens no intake.
+  await w.flow.handleMessage(privateMsg(member, '/question'));
+  assert.ok(section.text.includes('دایرکت کانال'));
+  assert.equal(await w.store.getSetting(`pending_submission:${member.id}`), null);
+  assert.equal(w.submissions.length, 0);
+  assert.equal(welcomeCount(w), 1);
+});
+
+test('build flow: prompt with example -> preview gate -> transient confirmation dies on next interaction', async () => {
   const w = makeWorld();
   await w.flow.handleMessage(privateMsg(member, '/start'));
   const welcome = w.to(member.id)[0];
-
-  await w.flow.handleMessage(privateMsg(member, MENU_BUTTONS.rules, { message_id: 11 }));
-  assert.ok(w.deleted.some((d) => d.chat_id === member.id && d.message_id === 11)); // tap deleted
+  await w.flow.handleMessage(privateMsg(member, MENU_BUTTONS.build, { message_id: 11 }));
   const section = w.to(member.id)[1];
-  assert.ok(section.text.includes('قوانین'));
-  assert.deepEqual(buttonsOf(section), ['nav:home']);
+  assert.ok(section.text.includes('مثال:'));
+  assert.deepEqual(buttonsOf(section), ['sub:cancel']);
 
-  await w.flow.handleMessage(privateMsg(member, MENU_BUTTONS.question, { message_id: 12 }));
-  assert.equal(w.to(member.id).length, 2); // same section edited to the prompt
-  assert.ok(section.text.includes('سؤالت را بفرست'));
+  await w.flow.handleMessage(privateMsg(member, 'ابزار تست شبکه، پینگ را نشان می‌دهد، github.com/sara/net'));
+  // Preview: exactly the channel post, nothing saved or in control.
+  assert.ok(section.text.includes('پیش‌نمایش'));
+  assert.ok(section.text.includes('🚀 ساخته یکی از اعضا'));
+  assert.ok(section.text.trimEnd().endsWith('#ساخته_من'));
+  assert.deepEqual(buttonsOf(section), ['preview:send', 'preview:restart', 'preview:cancel']);
+  assert.equal(w.submissions.length, 0);
+  assert.equal(w.to(cfg.controlId).length, 0);
 
-  await w.flow.handleMessage(privateMsg(member, 'چطور روی اومارچی کیبورد فارسی را فعال کنم؟'));
-  const sub = w.submissions[0];
-  // Prompt section deleted, one short separate confirmation.
-  assert.ok(w.deleted.some((d) => d.chat_id === member.id && d.message_id === section.message_id));
-  assertSeparateNotification(w, 'سؤالت رسید');
+  await w.flow.handleCallback(callback(member, member.id, 'preview:send', section.message_id));
+  assert.equal(w.submissions.length, 1);
+  assert.ok(cardOf(w, w.submissions[0]));
+  // Preview message became the transient confirmation with ✖️.
+  assert.ok(section.text.includes('ساخته‌ت رسید'));
+  assert.deepEqual(buttonsOf(section), ['close:msg']);
   assert.equal(welcomeCount(w), 1);
-  assert.ok(welcome.text.includes('خوش اومدی')); // welcome untouched
+  assert.ok(welcome.text.includes('خوش اومدی'));
 
-  await w.flow.handleCallback(callback(owner, cfg.controlId, `qans:${sub.id}`, cardOf(w, sub).message_id));
-  await w.flow.handleMessage(controlMsg(owner, 'در فایل input.lua مقدار kb_layout را us,ir بگذار.'));
-  assertSeparateNotification(w, 'جواب سؤالت رسید');
-  assert.equal(welcomeCount(w), 1); // still exactly one welcome, ever
-  // Member chat = welcome + (deleted) section + confirmation + answer.
-  assert.equal(w.to(member.id).length, 4);
+  // Next interaction deletes the confirmation, shows one section.
+  await w.flow.handleMessage(privateMsg(member, MENU_BUTTONS.rules, { message_id: 13 }));
+  assert.ok(w.deleted.some((d) => d.chat_id === member.id && d.message_id === section.message_id));
+  const rules = w.to(member.id).at(-1);
+  assert.ok(rules.text.includes('قوانین'));
+  assert.equal(welcomeCount(w), 1);
+});
+
+test('preview cancel and restart: nothing reaches control', async () => {
+  const w = makeWorld();
+  const preview = await toPreview(w);
+  await w.flow.handleCallback(callback(member, member.id, 'preview:restart', preview.message_id));
+  assert.ok(preview.text.includes('ساخته‌ت را بفرست'));
+  await w.flow.handleMessage(privateMsg(member, 'نسخه دوم ساخته من با توضیح کامل و لینک گیت‌هاب'));
+  assert.ok(preview.text.includes('نسخه دوم'));
+  await w.flow.handleCallback(callback(member, member.id, 'preview:cancel', preview.message_id));
+  assert.ok(preview.text.includes('منوی اصلی'));
+  assert.equal(w.submissions.length, 0);
+  assert.equal(w.to(cfg.controlId).length, 0);
+  assert.equal(await w.store.getSetting(`pending_submission:${member.id}`), null);
+});
+
+test('transient confirmation: ✖️ بستن deletes it immediately', async () => {
+  const w = makeWorld();
+  await submitBuild(w);
+  const confirmation = w.to(member.id).at(-1);
+  assert.ok(confirmation.text.includes('ساخته‌ت رسید'));
+  await w.flow.handleCallback(callback(member, member.id, 'close:msg', confirmation.message_id));
+  assert.ok(w.deleted.some((d) => d.chat_id === member.id && d.message_id === confirmation.message_id));
+  assert.equal(await w.store.getSetting(`transient:${member.id}`), null);
 });
 
 test('section navigation edits one message; back returns to SHORT menu, not welcome', async () => {
@@ -353,196 +414,229 @@ test('only the owner in the control group can decide', async () => {
   assert.equal(w.to(cfg.channelId).length, 0);
 });
 
-test('duplicate pending submission is blocked', async () => {
+test('blocked member: pending build stops intake at the door with a clear reason', async () => {
   const w = makeWorld();
   await submitBuild(w);
-  await w.flow.handleMessage(privateMsg(member, '/question'));
-  await w.flow.handleMessage(privateMsg(member, 'یک سؤال کامل و بلند درباره شروع کار دارم'));
+  await w.flow.handleMessage(privateMsg(member, MENU_BUTTONS.build));
+  const section = w.to(member.id).at(-1);
+  assert.ok(section.text.includes('صف بررسی'));
+  assert.ok(section.text.includes('ساخته‌های من'));
+  assert.equal(await w.store.getSetting(`pending_submission:${member.id}`), null);
   assert.equal(w.submissions.length, 1);
 });
 
-test('media intake: photo+caption question, card is the photo, publish to group as photo', async () => {
+test('duplicate text at preview confirm: blocked on prompt screen, intake cleared', async () => {
   const w = makeWorld();
-  await w.flow.handleMessage(privateMsg(member, '/question'));
-  await w.flow.handleMessage(privateMedia(member, 'photo', 'این خطای کیبورد فارسی است، چطور حلش کنم؟', 'ph1'));
-  const sub = w.submissions[0];
+  const text = 'ابزار یکسان برای تست تکراری بودن ارسال ساخته';
+  await toPreview(w, member, text);
+  // A pending copy appears before ✅ (race): confirm must refuse.
+  await w.store.insertSubmission({
+    kind: 'build', user_id: member.id, username: 'sara', display_name: 'Sara',
+    text, status: 'pending', created_at: Date.now(),
+  });
+  const preview = w.to(member.id).at(-1);
+  await w.flow.handleCallback(callback(member, member.id, 'preview:send', preview.message_id));
+  assert.equal(w.submissions.length, 1);
+  assert.ok(preview.text.includes('قبلاً فرستاده‌ای'));
+  assert.ok(preview.text.includes('ساخته‌ت را بفرست'));
+  assert.equal(await w.store.getSetting(`pending_submission:${member.id}`), null);
+});
+
+test('media intake: photo+caption build, preview is the photo, card is the photo, publish to channel', async () => {
+  const w = makeWorld();
+  await w.flow.handleMessage(privateMsg(member, '/build'));
+  const prompt = w.to(member.id).at(-1);
+  await w.flow.handleMessage(privateMedia(member, 'photo', 'اسکرین‌شات ابزار تست شبکه من، لینک در گیت‌هاب', 'ph1'));
+  // Preview replaces the prompt section with the media message.
+  assert.ok(w.deleted.some((d) => d.chat_id === member.id && d.message_id === prompt.message_id));
+  const preview = w.to(member.id).at(-1);
+  assert.equal(preview.method, 'sendPhoto');
+  assert.ok(preview.caption.includes('پیش‌نمایش'));
+  assert.ok(preview.caption.includes('#ساخته_من'));
+  assert.deepEqual(buttonsOf(preview), ['preview:send', 'preview:restart', 'preview:cancel']);
+  assert.equal(w.submissions.length, 0);
+
+  const sub = await confirmPreview(w);
   assert.equal(sub.media_type, 'photo');
   assert.equal(sub.media_file_id, 'ph1');
   assert.equal(sub.photo_file_id, 'ph1');
+  // Media preview deleted, transient confirmation sent instead.
+  assert.ok(w.deleted.some((d) => d.chat_id === member.id && d.message_id === preview.message_id));
+  assert.ok(w.to(member.id).at(-1).text.includes('ساخته‌ت رسید'));
   const card = cardOf(w, sub);
   assert.equal(card.method, 'sendPhoto');
   assert.equal(card.photo, 'ph1');
-  assert.ok(card.caption.includes('خطای کیبورد'));
 
-  await w.flow.handleCallback(callback(owner, cfg.controlId, `qpub:${sub.id}`, card.message_id));
-  const posts = w.to(cfg.groupId);
-  assert.equal(posts.length, 1);
+  await w.flow.handleCallback(callback(owner, cfg.controlId, `bpub:${sub.id}`, card.message_id));
+  const posts = w.to(cfg.channelId);
   assert.equal(posts[0].method, 'sendPhoto');
-  assert.ok(posts[0].caption.includes('#کمک'));
-  // Archive preserves the media itself in the سؤال‌ها topic.
+  assert.ok(posts[0].caption.includes('#ساخته_من'));
   const records = w.to(cfg.archiveId);
   assert.equal(records[0].method, 'sendPhoto');
-  assert.equal(records[0].photo, 'ph1');
-  assert.equal(w.topics[0].name, '🆘 سؤال‌ها');
+  assert.equal(w.topics[0].name, '🚀 ساخته‌ها');
 });
 
-test('media intake: document without caption, then explanation text combines', async () => {
+test('media intake: document without caption, then explanation, preview, confirm', async () => {
   const w = makeWorld();
   await w.flow.handleMessage(privateMsg(member, '/build'));
   await w.flow.handleMessage(privateMedia(member, 'document', '', 'doc1'));
-  assert.equal(w.submissions.length, 0); // waiting for explanation
-  const section = w.to(member.id).at(-1);
-  assert.ok(section.text.includes('فایل رسید'));
+  assert.equal(w.submissions.length, 0);
+  assert.ok(w.to(member.id).at(-1).text.includes('فایل رسید'));
   await w.flow.handleMessage(privateMsg(member, 'این فایل ابزار تست شبکه من است، سورسش در گیت‌هاب است'));
-  const sub = w.submissions[0];
+  const preview = w.to(member.id).at(-1);
+  assert.equal(preview.method, 'sendDocument');
+  assert.equal(w.submissions.length, 0);
+  const sub = await confirmPreview(w);
   assert.equal(sub.media_type, 'document');
   assert.equal(sub.media_file_id, 'doc1');
   const card = cardOf(w, sub);
   assert.equal(card.method, 'sendDocument');
-  assert.equal(card.document, 'doc1');
-
   await w.flow.handleCallback(callback(owner, cfg.controlId, `bpub:${sub.id}`, card.message_id));
   assert.equal(w.to(cfg.channelId)[0].method, 'sendDocument');
   assert.equal(w.to(cfg.archiveId)[0].method, 'sendDocument');
 });
 
-test('media intake: video+caption build; unsupported sticker keeps intake open', async () => {
+test('unsupported sticker: transient error with ✖️, intake stays open, error dies on next message', async () => {
   const w = makeWorld();
-  await w.flow.handleMessage(privateMsg(member, '/question'));
+  await w.flow.handleMessage(privateMsg(member, '/build'));
+  const prompt = w.to(member.id).at(-1);
   await w.flow.handleMessage(privateMsg(member, '', { sticker: { file_id: 'st1' } }));
-  assert.equal(w.submissions.length, 0);
-  assert.ok(w.to(member.id).at(-1).text.includes('قبول نیست'));
-  assert.ok(w.to(member.id).at(-1).text.includes('عکس، فایل یا ویدیو'));
-  await w.flow.handleMessage(privateMsg(member, 'سؤال واقعی من درباره نصب اومارچی روی لپ‌تاپ است'));
-  assert.equal(w.submissions.length, 1); // intake survived the sticker
-
-  const w2 = makeWorld();
-  await w2.flow.handleMessage(privateMsg(member, '/build'));
-  await w2.flow.handleMessage(privateMedia(member, 'video', 'دموی ابزار جدیدم را ببینید، لینک در گیت‌هاب', 'vid1'));
-  const sub = w2.submissions[0];
+  const error = w.to(member.id).at(-1);
+  assert.ok(error.text.includes('قبول نیست'));
+  assert.deepEqual(buttonsOf(error), ['close:msg']);
+  assert.ok(prompt.text.includes('ساخته‌ت را بفرست')); // prompt untouched
+  await w.flow.handleMessage(privateMedia(member, 'video', 'دموی ابزار جدیدم را ببینید، لینک در گیت‌هاب', 'vid1'));
+  assert.ok(w.deleted.some((d) => d.chat_id === member.id && d.message_id === error.message_id));
+  const preview = w.to(member.id).at(-1);
+  assert.equal(preview.method, 'sendVideo');
+  const sub = await confirmPreview(w);
   assert.equal(sub.media_type, 'video');
-  assert.equal(cardOf(w2, sub).method, 'sendVideo');
+  assert.equal(cardOf(w, sub).method, 'sendVideo');
 });
 
-test('long text: card splits with buttons on last part; resolve deletes all parts; archive keeps full text', async () => {
+test('single section: opening rules replaces a media preview section', async () => {
   const w = makeWorld();
-  const long = 'شروع ' + 'الف '.repeat(1100) + 'پایان‌متن';
-  const sub = await submitQuestion(w, member, long.slice(0, 4096));
+  await w.flow.handleMessage(privateMsg(member, '/build'));
+  await w.flow.handleMessage(privateMedia(member, 'photo', 'عکس ساخته من با توضیح کافی و لینک', 'ph2'));
+  const preview = w.to(member.id).at(-1);
+  await w.flow.handleMessage(privateMsg(member, MENU_BUTTONS.rules));
+  assert.ok(w.deleted.some((d) => d.chat_id === member.id && d.message_id === preview.message_id));
+  assert.ok(w.to(member.id).at(-1).text.includes('قوانین'));
+  assert.equal(await w.store.getSetting(`pending_submission:${member.id}`), null);
+});
+
+test('long text: card splits with buttons on last part; reject deletes all parts; archive keeps full text', async () => {
+  const w = makeWorld();
+  const long = ('شروع ' + 'الف '.repeat(1100) + 'پایان‌متن').slice(0, 4096);
+  const sub = await submitBuild(w, member, long);
   const parts = w.to(cfg.controlId).filter((m) => m !== dashboardOf(w));
   assert.ok(parts.length >= 2, 'card split into parts');
   assert.ok(parts.every((p) => (p.text || '').length <= 4096));
-  assert.deepEqual(buttonsOf(parts.at(-1)), [`qans:${sub.id}`, `qpub:${sub.id}`, `qclose:${sub.id}`]);
+  assert.deepEqual(buttonsOf(parts.at(-1)), [`bpub:${sub.id}`, `bmsg:${sub.id}`, `brej:${sub.id}`]);
   assert.deepEqual(buttonsOf(parts[0]), []);
 
-  await w.flow.handleCallback(callback(owner, cfg.controlId, `qclose:${sub.id}`, parts.at(-1).message_id));
+  await w.flow.handleCallback(callback(owner, cfg.controlId, `brej:${sub.id}`, parts.at(-1).message_id));
   for (const p of parts) {
     assert.ok(w.deleted.some((d) => d.chat_id === cfg.controlId && d.message_id === p.message_id));
   }
   const archiveText = w.to(cfg.archiveId).map((m) => m.text).join('\n');
-  assert.ok(archiveText.includes('پایان‌متن'.slice(0, 4)) || archiveText.length > 4096);
+  assert.ok(archiveText.length > 4096);
   assert.ok(w.to(cfg.archiveId).every((m) => m.message_thread_id === w.topics[0].message_thread_id));
+  assertSeparateNotification(w, 'منتشر نشد');
 });
 
 test('media caption overflow: caption header+start, full text follows with buttons, both deleted on resolve', async () => {
   const w = makeWorld();
-  await w.flow.handleMessage(privateMsg(member, '/question'));
+  await w.flow.handleMessage(privateMsg(member, '/build'));
   await w.flow.handleMessage(privateMedia(member, 'photo', '', 'ph9'));
-  const longText = 'توضیح کامل خطا: ' + 'ب'.repeat(2000) + ' انتهای توضیح';
+  const longText = 'توضیح کامل ساخته: ' + 'ب'.repeat(2000) + ' انتهای توضیح';
   await w.flow.handleMessage(privateMsg(member, longText));
-  const sub = w.submissions[0];
+  const sub = await confirmPreview(w);
   const parts = w.to(cfg.controlId).filter((m) => m !== dashboardOf(w));
   assert.equal(parts.length, 2);
   assert.equal(parts[0].method, 'sendPhoto');
   assert.ok(parts[0].caption.length <= 1024);
   assert.deepEqual(buttonsOf(parts[0]), []);
-  assert.ok(parts[1].text.includes('انتهای توضیح')); // full text, not truncated
-  assert.ok(buttonsOf(parts[1]).includes(`qans:${sub.id}`));
+  assert.ok(parts[1].text.includes('انتهای توضیح'));
+  assert.ok(buttonsOf(parts[1]).includes(`bpub:${sub.id}`));
 
-  await w.flow.handleCallback(callback(owner, cfg.controlId, `qans:${sub.id}`, parts[1].message_id));
-  await w.flow.handleMessage(controlMsg(owner, 'جواب کوتاه و کامل این است که تنظیمات را عوض کنی.'));
-  assert.equal(sub.status, 'answered');
+  await w.flow.handleCallback(callback(owner, cfg.controlId, `bpub:${sub.id}`, parts[1].message_id));
+  assert.equal(sub.status, 'published');
   for (const p of parts) {
     assert.ok(w.deleted.some((d) => d.chat_id === cfg.controlId && d.message_id === p.message_id));
   }
-  // Archive: photo + full text preserved.
   const records = w.to(cfg.archiveId);
   assert.equal(records[0].method, 'sendPhoto');
   assert.ok(records.map((m) => m.text || m.caption || '').join('\n').includes('انتهای توضیح'));
 });
 
-test('question flow: owner answers privately, Q&A archived, card deleted', async () => {
+test('my builds: statuses with channel link, withdraw deletes control card + archive one-liner', async () => {
   const w = makeWorld();
-  const sub = await submitQuestion(w);
+  const sub = await submitBuild(w);
   const card = cardOf(w, sub);
-  assert.deepEqual(buttonsOf(card), [`qans:${sub.id}`, `qpub:${sub.id}`, `qclose:${sub.id}`]);
+  await w.flow.handleMessage(privateMsg(member, MENU_BUTTONS.mine));
+  let section = w.to(member.id).at(-1);
+  assert.ok(section.text.includes('⏳ در بررسی'));
+  assert.ok(buttonsOf(section).includes(`withdraw:${sub.id}`));
+  assert.ok(buttonsOf(section).includes('mine:refresh'));
 
-  await w.flow.handleCallback(callback(owner, cfg.controlId, `qans:${sub.id}`, card.message_id));
-  assert.ok(card.text.includes('جوابت را همین‌جا بفرست')); // waiting state in place
-
-  await w.flow.handleMessage(controlMsg(owner, 'در فایل input.lua مقدار kb_layout را us,ir بگذار.'));
-  assert.equal(sub.status, 'answered');
-  assert.ok(sub.answer_text.includes('kb_layout'));
-  const note = assertSeparateNotification(w, 'جواب سؤالت رسید');
-  assert.ok(note.text.includes('kb_layout'));
+  await w.flow.handleCallback(callback(member, member.id, `withdraw:${sub.id}`, section.message_id));
+  assert.equal(sub.status, 'withdrawn');
+  assert.ok(w.deleted.some((d) => d.chat_id === cfg.controlId && d.message_id === card.message_id));
   const records = w.to(cfg.archiveId);
   assert.equal(records.length, 1);
-  assert.ok(records[0].text.includes('جواب داده شد'));
-  assert.equal(records[0].reply_markup, undefined);
-  assert.ok(w.deleted.some((d) => d.chat_id === cfg.controlId && d.message_id === card.message_id));
-  assert.ok(w.deleted.some((d) => d.chat_id === cfg.controlId && d.message_id === 60));
+  assert.ok(records[0].text.includes('پس گرفته شد'));
+  assert.ok(!records[0].text.includes('\n')); // one-liner
+  assert.equal(w.topics[0].name, '🚀 ساخته‌ها');
+  section = w.to(member.id).at(-1);
+  assert.ok(section.text.includes('🗑 پس گرفته شد'));
+
+  // Published build shows ✅ + channel link, no withdraw button.
+  const sub2 = await submitBuild(w, member, 'ساخته دوم من برای انتشار در کانال با لینک');
+  await w.flow.handleCallback(callback(owner, cfg.controlId, `bpub:${sub2.id}`));
+  await w.flow.handleMessage(privateMsg(member, MENU_BUTTONS.mine));
+  section = w.to(member.id).at(-1);
+  assert.ok(section.text.includes('✅ منتشر شد'));
+  assert.ok(section.text.includes(`t.me/erffan_hub/${w.to(cfg.channelId)[0].message_id}`));
+  assert.ok(!buttonsOf(section).some((d) => d.startsWith('withdraw:')));
+  // Latest first.
+  assert.ok(section.text.indexOf(`#${sub2.id}`) < section.text.indexOf(`#${sub.id}`));
 });
 
-test('answer with photo: asker gets the photo, archive keeps Q&A + answer media', async () => {
+test('legacy question card: tap deletes card + toast, row untouched, nothing published', async () => {
   const w = makeWorld();
-  const sub = await submitQuestion(w);
-  await w.flow.handleCallback(callback(owner, cfg.controlId, `qans:${sub.id}`, cardOf(w, sub).message_id));
-  await w.flow.handleMessage({
-    message_id: 61,
-    from: owner,
-    chat: { id: cfg.controlId, type: 'supergroup' },
-    caption: 'تنظیمات را دقیقاً مثل این عکس بگذار',
-    photo: [{ file_id: 'ans1', file_size: 5 }],
+  const legacy = await w.store.insertSubmission({
+    kind: 'question', user_id: member.id, username: 'sara', display_name: 'Sara',
+    text: 'سؤال قدیمی از نسخه قبل', status: 'pending',
+    control_message_id: 777, created_at: Date.now(),
   });
-  assert.equal(sub.status, 'answered');
-  assert.equal(sub.answer_text, 'تنظیمات را دقیقاً مثل این عکس بگذار');
-  const note = assertSeparateNotification(w, 'جواب سؤالت رسید');
-  assert.equal(note.method, 'sendPhoto');
-  assert.equal(note.photo, 'ans1');
-  assert.ok(note.caption.includes('مثل این عکس'));
-  const records = w.to(cfg.archiveId);
-  assert.ok(records.some((m) => m.method === 'sendPhoto' && m.photo === 'ans1'));
-  assert.ok(records.map((m) => m.text || '').join('\n').includes('مثل این عکس'));
-});
-
-test('question flow: publish to discussion group with #کمک, asker notified with link', async () => {
-  const w = makeWorld();
-  const sub = await submitQuestion(w);
-  const card = cardOf(w, sub);
-  await w.flow.handleCallback(callback(owner, cfg.controlId, `qpub:${sub.id}`, card.message_id));
-  assert.equal(sub.status, 'published');
-  const posts = w.to(cfg.groupId);
-  assert.equal(posts.length, 1);
-  assert.ok(posts[0].text.includes('#کمک'));
-  assert.ok(posts[0].text.includes('@sara'));
+  await w.store.setSetting(`card_msgs:${legacy.id}`, JSON.stringify([777]));
+  for (const action of ['qans', 'qpub', 'qclose', 'ok', 'no']) {
+    await w.store.setSetting(`card_msgs:${legacy.id}`, JSON.stringify([777]));
+    await w.flow.handleCallback(callback(owner, cfg.controlId, `${action}:${legacy.id}`, 777));
+    assert.ok(w.answered.at(-1).text.includes('بخش سؤال حذف شده'), action);
+  }
+  assert.ok(w.deleted.some((d) => d.chat_id === cfg.controlId && d.message_id === 777));
+  assert.equal(legacy.status, 'pending'); // row untouched
   assert.equal(w.to(cfg.channelId).length, 0);
-  assertSeparateNotification(w, `t.me/erffanhub/${posts[0].message_id}`);
-  assert.ok(w.to(cfg.archiveId)[0].text.includes('بحث و کمک منتشر شد'));
-  assert.ok(w.deleted.some((d) => d.chat_id === cfg.controlId && d.message_id === card.message_id));
+  assert.equal(w.to(cfg.groupId).length, 0);
+  assert.equal(w.to(cfg.archiveId).length, 0);
+  assert.equal(w.topics.length, 0); // no questions topic ever created
 });
 
-test('cancel answer restores the full card, no duplicates left behind', async () => {
+test('cancel message-to-maker restores the full card, no duplicates left behind', async () => {
   const w = makeWorld();
-  const sub = await submitQuestion(w);
+  const sub = await submitBuild(w);
   const card = cardOf(w, sub);
-  await w.flow.handleCallback(callback(owner, cfg.controlId, `qans:${sub.id}`, card.message_id));
-  assert.ok(card.text.includes('جوابت را'));
+  await w.flow.handleCallback(callback(owner, cfg.controlId, `bmsg:${sub.id}`, card.message_id));
+  assert.ok(card.text.includes('پیامت به سازنده'));
   await w.flow.handleCallback(callback(owner, cfg.controlId, 'cancelreply', card.message_id));
   assert.equal(sub.status, 'pending');
   const restored = cardOf(w, sub);
-  assert.ok(restored.text.includes('سؤال جدید'));
+  assert.ok(restored.text.includes('ساخته جدید'));
   assert.ok(w.deleted.some((d) => d.chat_id === cfg.controlId && d.message_id === card.message_id));
   await w.flow.handleMessage(controlMsg(owner, 'سلام'));
-  assert.equal(sub.status, 'pending'); // not captured after cancel
+  assert.equal(sub.status, 'pending');
 });
 
 test('build flow: message maker (media allowed), card returns, publish still works', async () => {
@@ -566,12 +660,13 @@ test('dashboard: one edited message with counts, toggles and view buttons', asyn
   const dash = dashboardOf(w);
   assert.ok(dash);
   assert.deepEqual(buttonsOf(dash), ['dash:pending', 'dash:stats', 'dash:settings']);
-  assert.ok(dash.text.includes('سؤال در انتظار: 0'));
+  assert.ok(dash.text.includes('ساخته در انتظار: 0'));
+  assert.ok(!dash.text.includes('سؤال در انتظار'));
   assert.ok(dash.text.includes('تمیزکننده: روشن'));
 
-  const sub = await submitQuestion(w);
+  const sub = await submitBuild(w);
   assert.equal(w.to(cfg.controlId).length, 2); // dashboard + card, no second dashboard
-  assert.ok(dash.text.includes('سؤال در انتظار: 1')); // refreshed in place
+  assert.ok(dash.text.includes('ساخته در انتظار: 1')); // refreshed in place
 
   await w.flow.handleCallback(callback(owner, cfg.controlId, 'dash:pending', dash.message_id));
   assert.ok(dash.text.includes('در صف بررسی'));
@@ -726,34 +821,38 @@ test('owner tools on dashboard: settings toggle actually disables the cleaner', 
   assert.equal(w.deleted.length, before);
 });
 
-test('regression: blocked intake clears state instead of trapping the member', async () => {
+test('regression: blocked member is not trapped; plain text shows short menu', async () => {
   const w = makeWorld();
   await submitBuild(w);
-  await w.flow.handleMessage(privateMsg(member, '/question'));
-  await w.flow.handleMessage(privateMsg(member, 'یک سؤال کامل و بلند درباره شروع کار دارم'));
-  assert.equal(w.submissions.length, 1);
+  await w.flow.handleMessage(privateMsg(member, '/build'));
   assert.ok(w.to(member.id).at(-1).text.includes('صف بررسی'));
   await w.flow.handleMessage(privateMsg(member, 'سلام'));
-  assert.ok(w.to(member.id).at(-1).text.includes('منوی اصلی')); // short menu, no welcome
+  assert.ok(w.to(member.id).at(-1).text.includes('منوی اصلی'));
   assert.equal(welcomeCount(w), 0);
   assert.equal(await w.store.getSetting(`pending_submission:${member.id}`), null);
+  assert.equal(w.submissions.length, 1);
 });
 
-test('regression: too-short question keeps intake and succeeds on retry', async () => {
+test('regression: too-short build shows transient error, intake survives, retry reaches preview', async () => {
   const w = makeWorld();
-  await w.flow.handleMessage(privateMsg(member, '/question'));
+  await w.flow.handleMessage(privateMsg(member, '/build'));
+  const prompt = w.to(member.id).at(-1);
   await w.flow.handleMessage(privateMsg(member, 'کمک'));
-  assert.equal(w.submissions.length, 0);
-  assert.ok(w.to(member.id).at(-1).text.includes('خیلی کوتاه'));
-  await w.flow.handleMessage(privateMsg(member, 'چطور روی اومارچی کیبورد فارسی را فعال کنم؟'));
-  assert.equal(w.submissions.length, 1);
-  assertSeparateNotification(w, 'سؤالت رسید');
+  const error = w.to(member.id).at(-1);
+  assert.ok(error.text.includes('خیلی کوتاه'));
+  assert.deepEqual(buttonsOf(error), ['close:msg']);
+  assert.ok(prompt.text.includes('ساخته‌ت را بفرست'));
+  await w.flow.handleMessage(privateMsg(member, 'ابزار تست شبکه ساختم، لینکش در گیت‌هاب من است'));
+  assert.ok(w.deleted.some((d) => d.chat_id === member.id && d.message_id === error.message_id));
+  assert.ok(prompt.text.includes('پیش‌نمایش'));
+  const sub = await confirmPreview(w);
+  assert.equal(sub.status, 'pending');
 });
 
 test('owner can test his own bot: rate limits never block the owner', async () => {
   const w = makeWorld();
-  await submitQuestion(w, owner, 'سؤال آزمایشی اول برای تست ربات خودم');
-  await submitQuestion(w, owner, 'سؤال آزمایشی دوم برای تست ربات خودم');
+  await submitBuild(w, owner, 'ساخته آزمایشی اول برای تست ربات خودم با لینک');
+  await submitBuild(w, owner, 'ساخته آزمایشی دوم برای تست ربات خودم با لینک');
   assert.equal(w.submissions.length, 2);
 });
 
@@ -767,12 +866,12 @@ test('/pending resend replaces the card parts instead of duplicating', async () 
   assert.ok(cardOf(w, sub));
 });
 
-test('legacy ok/no buttons still resolve sensibly', async () => {
+test('legacy ok/no buttons on a build still resolve sensibly', async () => {
   const w = makeWorld();
-  const q = await submitQuestion(w);
-  await w.flow.handleCallback(callback(owner, cfg.controlId, `no:${q.id}`));
-  assert.equal(q.status, 'closed');
-  const b = await submitBuild(w);
-  await w.flow.handleCallback(callback(owner, cfg.controlId, `ok:${b.id}`));
-  assert.equal(b.status, 'published');
+  const b1 = await submitBuild(w);
+  await w.flow.handleCallback(callback(owner, cfg.controlId, `no:${b1.id}`));
+  assert.equal(b1.status, 'rejected');
+  const b2 = await submitBuild(w, member, 'ساخته دوم من برای تست دکمه قدیمی انتشار');
+  await w.flow.handleCallback(callback(owner, cfg.controlId, `ok:${b2.id}`));
+  assert.equal(b2.status, 'published');
 });

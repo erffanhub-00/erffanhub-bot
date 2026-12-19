@@ -5,15 +5,19 @@ Worker, no Mini App) that runs the Erffan Hub community. It replaced
 the old file-library bot entirely: no file library, no premium
 files, no wallet, no force-join, no dashboard.
 
+**This bot is build-only.** The question feature is removed;
+questions and chat with Erfan go through the **channel Direct
+Messages** (💬 پیام به عرفان button).
+
 ## The five places — one job each
 
 | Place | Job |
 | --- | --- |
-| **Channel** Erffan Hub | Official public output only |
+| **Channel** Erffan Hub | Official public output only; its Direct Messages are for questions/chat with Erfan |
 | **Public group** «بحث و کمک» | Members talk and help each other |
-| **Bot private chat** | Member intake + menu |
+| **Bot private chat** | Submit builds + track your own builds, nothing else |
 | **Control group** «اتاق فرمان» (private, owner + bot) | **Action only** — pending cards, reports, alerts. Every message needs the owner's decision; when resolved, the bot deletes it. Inbox-zero. |
-| **Archive group** «آرشیو» (private, owner + bot) | **Record only** — published builds, answered questions (Q&A), moderation log, stats snapshots, idea bank. No buttons, no decisions. |
+| **Archive group** «آرشیو» (private, owner + bot) | **Record only** — published builds, moderation log, stats snapshots, idea bank. No buttons, no decisions. |
 
 Principle: **control = present/action, archive = past/record.** The
 bot moves every item from control to archive after the decision.
@@ -24,46 +28,47 @@ becomes «آرشیو». Their IDs in `config.js` do not change.
 
 ## What it does
 
-- **Clean message management, everything in its own section** —
-  `/start` sends ONE welcome with a persistent reply keyboard
-  (🚀 فرستادن ساخته / 🆘 پرسیدن سؤال / 📚 قوانین / 🔗 لینک‌ها)
+- **Messages never pile up** — `/start` sends ONE short welcome
+  with a persistent reply keyboard (🚀 فرستادن ساخته /
+  📦 ساخته‌های من / 💬 پیام به عرفان / 📚 قوانین / 🔗 لینک‌ها)
   that stays at the bottom; the welcome is never resent
-  automatically. Each section (rules, links, submit prompt) is a
-  short message edited in place, and 🏠 بازگشت returns it to a
-  short menu. Notifications (answer, published, closed, rejected,
-  owner message) and submit confirmations are separate standalone
-  messages with no buttons and no screen refresh after them.
-- **Media and long-text submissions** — builds and questions accept
-  text, photo, document or video: caption on the media, or media
-  first and the explanation as the next message. Stickers, voice
-  and the rest are refused with a clear message while intake stays
-  open. Long text up to a full Telegram message is accepted and
-  never silently truncated: the control card IS the media message,
-  caption overflow continues with the full text and buttons on the
-  last part, and resolving deletes every part.
+  automatically. At most ONE live section message per user:
+  opening a section edits/replaces the previous one (media
+  preview included). Confirmations («ساخته‌ت رسید ✅») and error
+  notices carry ✖️ بستن and delete themselves on your next
+  interaction — they never linger or stack. Notifications
+  (published, rejected, owner message) are separate standalone
+  messages with ✖️ بستن and no screen refresh after them.
+- **Build submission with preview** — the prompt shows an example
+  format (name + what it does + link). Text, photo, document or
+  video: caption on the media, or media first and the explanation
+  as the next message. Then a **preview** exactly as it will be
+  published: ✅ ارسال برای بررسی / ✏️ از اول / ❌ لغو. Nothing
+  reaches the control group before ✅. The one-pending and daily
+  caps are checked before intake opens (the owner is exempt, so
+  he can test his own bot).
+- **📦 ساخته‌های من** — your builds with status: ⏳ در بررسی,
+  ✅ منتشر شد (with the channel post link), ❌ رد شد,
+  🗑 پس گرفته شد; latest first, refresh button. A pending build
+  can be **withdrawn** right there: its control card is deleted
+  and a one-liner lands in the archive.
+- **💬 پیام به عرفان** — questions and chat live in the channel
+  Direct Messages, not in this bot. The button opens them
+  directly.
 - **Control dashboard** — one message edited in place: pending
-  question/build counts, last-24h spam/reports, cleaner/anti-spam
-  state, and 📥 در انتظارها / 📊 آمار / ⚙️ تنظیمات buttons. Cards
-  arrive below it.
+  builds, last-24h spam/reports, cleaner/anti-spam state, and
+  📥 در انتظارها / 📊 آمار / ⚙️ تنظیمات buttons. Each build card
+  below it IS the media message; caption overflow continues with
+  the full text and buttons on the last part; resolving deletes
+  every part. Card actions: ✅ انتشار در کانال (`#ساخته_من`,
+  author credit), ✍️ پیام به سازنده (private; build stays
+  pending), ❌ رد.
 - **Sectioned archive** — records land in forum topics the bot
-  creates itself (🚀 ساخته‌ها / 🆘 سؤال‌ها / 🛡 گزارش‌ها /
-  📊 آمار). Each record preserves everything: full text, the media
-  itself, author, dates, outcome, answer text and media, and the
-  channel/group link. Without topics, records fall back to General
-  with a section hashtag header — never lost.
-- **Questions are answered, not approved** — a member asks in the
-  bot's private chat; the card in «اتاق فرمان» offers
-  ✍️ جواب بده (send the answer right there — text, photo, document
-  or video; it goes privately to the asker quoting the question,
-  full Q&A recorded in the archive),
-  📣 انتشار در بحث و کمک (post it to the discussion group with
-  `#کمک` so members answer; asker gets the link), or ❌ بستن.
-- **Builds are published** — the card offers ✅ انتشار در کانال
-  (`#ساخته_من`, author credit, archive record, member notified,
-  card deleted), ✍️ پیام به سازنده (private message to the maker;
-  the build stays pending so publish/reject still work), or ❌ رد.
-  One pending submission per member with a daily cap (the owner is
-  exempt, so he can test his own bot).
+  creates itself (🚀 ساخته‌ها / 🛡 گزارش‌ها / 📊 آمار). Each
+  record preserves everything: full text, the media itself,
+  author, dates, outcome, and the channel link. Without topics,
+  records fall back to General with a section hashtag header —
+  never lost.
 - **Group cleaner** — join/leave and other service messages in
   «بحث و کمک» are deleted automatically, so members never see
   "X joined the group" lines.
@@ -76,78 +81,80 @@ becomes «آرشیو». Their IDs in `config.js` do not change.
 - **Owner tools (control group only)** — dashboard buttons or
   `/pending` (review queue), `/settings` (cleaner / anti-spam
   toggles, banned words via `/banword` and `/unbanword`), `/stats`
-  (members, submissions, spam, reports, ideas — with a button to
+  (members, builds, spam, reports, ideas — with a button to
   snapshot it into the archive), `/idea <text>` (idea bank).
   Anything the owner sends or forwards in the archive group is
   stored there tagged `#ایده`. Report cards offer 🗑 حذف و بن
   (delete + ban) and repeat-offender alerts offer a ban button.
-- **Member menu** — `/start` shows the five shelves (`#یاد_بگیر`,
-  `#بساز`, `#ابزار`, `#کمک`, `#ساخته_من`) and installs the
-  persistent keyboard; rules and links (site, GitHub, Gists) open
-  from it.
 
 ## Setup (owner steps)
 
-1. **Rename the two private groups**: old DB group → `اتاق فرمان`,
+1. **Turn on channel Direct Messages**: in the Erffan Hub channel
+   → channel settings → **Direct Messages** on, so the
+   💬 پیام به عرفان button works and members ask there.
+2. **Rename the two private groups**: old DB group → `اتاق فرمان`,
    old receipts group → `آرشیو`. Only you and the bot inside each.
-2. **Bot admin rights**:
+3. **Bot admin rights**:
    - Channel: admin with **post messages** (to publish builds).
    - «بحث و کمک»: admin with **delete messages** and **ban users**
      (cleaner, anti-spam, delete-and-ban).
    - «اتاق فرمان»: admin with **delete messages**.
    - «آرشیو»: admin with **delete messages** and **manage topics**
      so the bot can create the archive sections.
-3. **Privacy mode off**: in BotFather → your bot → Bot Settings →
+4. **Privacy mode off**: in BotFather → your bot → Bot Settings →
    Group Privacy → **Turn off**. Without this the bot cannot see
    ordinary group messages, so anti-spam and `/report` will not
    work (service messages and commands still arrive).
-4. **Turn on archive Topics**: in «آرشیو» → group settings →
+5. **Turn on archive Topics**: in «آرشیو» → group settings →
    **Topics** on, and give the bot the manage-topics admin right.
-   The bot creates the four topics itself (🚀 ساخته‌ها,
-   🆘 سؤال‌ها, 🛡 گزارش‌ها, 📊 آمار) — do not create them manually.
-   If Topics stay off, records land in General with a section
-   hashtag header and nothing is lost.
-5. **Config**: keep your existing `tgcloud/lib/config.js` values —
+   The bot creates the three topics itself (🚀 ساخته‌ها,
+   🛡 گزارش‌ها, 📊 آمار) — do not create them manually. If Topics
+   stay off, records land in General with a section hashtag
+   header and nothing is lost.
+6. **Config**: keep your existing `tgcloud/lib/config.js` values —
    `OWNER_TELEGRAM_ID`, `CHANNEL_ID`, `GROUP_ID`, `DB_GROUP_ID`
    (now the control group), `RECEIPTS_GROUP_ID` (now the archive),
    `CHANNEL_URL`, `GROUP_URL`. No new key is required; the old
    `CARD_NUMBER` / `GITHUB_USER` / `SOCIALS` keys are ignored and
    can be deleted. Never commit real IDs or tokens.
-6. **Deploy**:
+7. **Deploy**:
    ```sh
    git pull
    npx tgcloud push --force
    npx tgcloud migrate
    ```
-   `migrate` adds the new columns (v3.2.0 adds
-   `submissions.media_type` and `media_file_id`). The old
-   file-library tables stay in the database, unused and harmless.
+   v3.3.0 adds no columns; `migrate` is still required if v3.2.0
+   was never deployed (it adds `submissions.media_type` and
+   `media_file_id`). The old file-library tables stay in the
+   database, unused and harmless.
 
 ## Test checklist (after deploy)
 
-- [ ] `/start` sends one welcome with the persistent keyboard;
-      rules/links/submit edit the section message, the welcome
-      never reappears, 🏠 بازگشت shows the short menu.
-- [ ] Submit a text build → separate confirmation, dashboard +
-      card in «اتاق فرمان»; publish → `#ساخته_من` post in the
-      channel, full record with link in the 🚀 ساخته‌ها archive
-      topic, card gone, separate notification, no welcome resend.
-- [ ] Ask a question with a photo + caption → the card is the
-      photo; ✍️ جواب بده and answer with a photo → asker gets the
-      answer photo separately, full Q&A in the 🆘 سؤال‌ها topic.
-- [ ] Send a document without a caption → bot asks for the
-      explanation; send it → combined submission. Send a sticker →
-      "not accepted" message, intake still open.
-- [ ] Ask a very long question → multi-part card, buttons on the
-      last part; after the decision all parts are gone and the
-      full text is in the archive.
-- [ ] Publish another question with 📣 → `#کمک` in «بحث و کمک»,
-      link sent to the asker. Close a third.
-- [ ] The control dashboard is one message; pending/stats/settings
-      buttons edit it and counts stay fresh.
+- [ ] `/start` sends one short welcome with the persistent
+      keyboard; no question button anywhere. 💬 پیام به عرفان
+      opens the channel Direct Messages.
+- [ ] 🚀 فرستادن ساخته → prompt with example; send text →
+      preview exactly like the channel post; nothing in
+      «اتاق فرمان» yet. ✏️ از اول and ❌ لغو work.
+- [ ] Tap ✅ on the preview → «ساخته‌ت رسید» with ✖️ بستن;
+      your next tap deletes it by itself. Dashboard + card in
+      «اتاق فرمان».
+- [ ] Publish the build → `#ساخته_من` post in the channel, full
+      record with link in the 🚀 ساخته‌ها archive topic, card
+      gone, separate ✖️ notification, no welcome resend.
+- [ ] 📦 ساخته‌های من shows statuses; withdraw a pending build →
+      control card deleted, one archive line, 🗑 in the list.
+- [ ] Photo + caption → the preview is the photo; document
+      without caption → bot asks for the explanation; sticker →
+      transient ✖️ error, intake still open.
+- [ ] Very long text → multi-part card, buttons on the last part;
+      after the decision all parts are gone and the full text is
+      in the archive.
+- [ ] The control dashboard is one message counting pending
+      builds only; pending/stats/settings buttons edit it.
 - [ ] A new account joins «بحث و کمک» → no "joined" line stays.
-- [ ] That new account posts a link → message deleted, record in
-      the 🛡 گزارش‌ها topic, nothing in «اتاق فرمان».
+      That account posts a link → message deleted, record in the
+      🛡 گزارش‌ها topic, nothing in «اتاق فرمان».
 - [ ] Reply to a message with `/report` → report card in
       «اتاق فرمان»; 🗑 حذف و بن deletes it and bans the sender.
 - [ ] Send/forward a message in «آرشیو» → stored with `#ایده`.
