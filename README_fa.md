@@ -1,6 +1,8 @@
+![Erffan Hub Bot](assets/banner-jellykit.svg)
+
 # ربات عرفان هاب
 
-[English](README.md)
+> [English](README.md)
 
 ربات تلگرام عرفان هاب است و روی Telegram Serverless اجرا می‌شود.
 فقط یک کار انجام می‌دهد و همان را تمیز انجام می‌دهد.
@@ -77,6 +79,8 @@ npm run check
 ## مجوز
 
 [MIT](LICENSE)
+
+---
 
 ## Me
 [![Telegram](https://img.shields.io/badge/Telegram-erffan__hub-blue?style=for-the-badge&logo=telegram)](https://t.me/erffan_hub)

@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="420" viewBox="0 0 1600 420">
+  <!-- Erffan Hub jellykit standard: cream #EEE9DF, ink #111111, hard shadows, pastels. -->
+  <rect width="1600" height="420" fill="#EEE9DF"/>
+  <g font-family="ui-monospace, Menlo, Consolas, monospace" font-size="24" font-weight="700">
+    <rect x="74" y="52" width="330" height="52" rx="26" fill="#111111"/>
+    <rect x="68" y="46" width="330" height="52" rx="26" fill="#FFFDF5" stroke="#111111" stroke-width="4"/>
+    <text x="96" y="81" fill="#111111">~/erffan-hub $ whoami</text>
+  </g>
+  <text x="68" y="212" font-family="'Archivo Black','Arial Black',sans-serif" font-size="96" font-weight="900" letter-spacing="1" fill="#111111">ERFFAN HUB BOT</text>
+  <text x="70" y="278" font-family="Tahoma, sans-serif" font-size="36" font-weight="700" fill="#5a544a">The Telegram bot of Erffan Hub</text>
+  <g>
+    <rect x="74" y="326" width="230" height="54" rx="27" fill="#111111"/>
+    <rect x="68" y="320" width="230" height="54" rx="27" fill="#B8E6B8" stroke="#111111" stroke-width="4"/>
+    <text x="183" y="356" text-anchor="middle" font-family="'Archivo Black','Arial Black',sans-serif" font-size="24" font-weight="800" fill="#111111">ERFFAN HUB</text>
+  </g>
+  <rect x="1214" y="60" width="328" height="328" rx="34" fill="#111111"/>
+  <rect x="1200" y="46" width="328" height="328" rx="34" fill="#FFFDF5" stroke="#111111" stroke-width="7"/>
+  <rect x="1232" y="78" width="264" height="232" rx="18" fill="#0B2E2A" stroke="#111111" stroke-width="6"/>
+  <rect x="1256" y="102" width="216" height="160" rx="12" fill="#1DB954"/>
+  <text x="1364" y="222" text-anchor="middle" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="104" font-weight="900" fill="#8DFFB0">EH</text>
+  <text x="1284" y="252" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="30" font-weight="700" fill="#8DFFB0">&gt;_</text>
+  <rect x="1328" y="322" width="72" height="14" rx="7" fill="#111111"/>
+  <circle cx="1452" cy="329" r="11" fill="#FADD7C" stroke="#111111" stroke-width="4"/>
+</svg>

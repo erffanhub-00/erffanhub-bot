@@ -1,6 +1,8 @@
+![Erffan Hub Bot](assets/banner-jellykit.svg)
+
 # Erffan Hub Bot
 
-[فارسی](README_fa.md)
+> [فارسی](README_fa.md)
 
 The Telegram bot of [Erffan Hub](https://t.me/erffan_hub), running on
 Telegram Serverless. It does exactly one thing, and does it cleanly.
@@ -78,6 +80,8 @@ npm run check
 ## License
 
 [MIT](LICENSE)
+
+---
 
 ## Me
 [![Telegram](https://img.shields.io/badge/Telegram-erffan__hub-blue?style=for-the-badge&logo=telegram)](https://t.me/erffan_hub)
